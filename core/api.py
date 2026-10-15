@@ -3352,6 +3352,44 @@ class QcDetailsView(QcApiMixin, APIView):
         return Response(serializer.validated_data)
 
 
+class HyeRunHistoryView(APIView):
+    """Expose the Desktop/HYE analysis database to the instrument-health view."""
+
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request):
+        if not is_admin(request.user) and user_role(request.user) != UserRole.PI:
+            raise PermissionDenied("Only administrators and PIs can view HYE instrument health.")
+
+        start = request.query_params.get("start", "")
+        end = request.query_params.get("end", "")
+        time_from = request.query_params.get("time_from", "")
+        time_to = request.query_params.get("time_to", "")
+        for key, value, pattern in (
+            ("start", start, "%Y-%m-%d"), ("end", end, "%Y-%m-%d"),
+            ("time_from", time_from, "%H:%M"), ("time_to", time_to, "%H:%M"),
+        ):
+            if value:
+                try:
+                    datetime.strptime(value, pattern)
+                except ValueError:
+                    raise ValidationError({key: f"Use {pattern.replace('%', '')} format."}) from None
+        if start and end and start > end:
+            raise ValidationError({"date": "The start date must be before the end date."})
+        tag = request.query_params.get("tag", "").upper()
+        if tag and tag not in {"HYEA", "HYEB"}:
+            raise ValidationError({"tag": "Choose HYEA or HYEB."})
+
+        from capabilities.hye.services import get_run_history
+
+        payload = get_run_history(
+            start=start, end=end, time_from=time_from, time_to=time_to, tag=tag,
+            concentration=request.query_params.get("concentration", ""),
+            search=request.query_params.get("search", ""),
+        )
+        return Response(payload)
+
+
 class SystemHealthView(APIView):
     permission_classes = (permissions.IsAuthenticated,)
 

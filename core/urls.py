@@ -61,5 +61,6 @@ urlpatterns = [
     path("processing-jobs/<int:pk>/fail/", api.ProcessingJobFailView.as_view()),
     path("qc/overview/", api.QcOverviewView.as_view()),
     path("qc/details/", api.QcDetailsView.as_view()),
+    path("qc/hye-runs/", api.HyeRunHistoryView.as_view()),
     path("", include(router.urls)),
 ]

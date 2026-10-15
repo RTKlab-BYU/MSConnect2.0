@@ -873,6 +873,48 @@ export type AcquisitionWorklist = {
   updated_at: string;
 };
 
+export type HyeRunHistory = {
+  configured: boolean;
+  database_path: string;
+  error?: string;
+  concentrations: string[];
+  summary: {
+    run_count: number;
+    pair_count: number;
+    complete_pair_count: number;
+    healthy_run_count: number;
+    warning_run_count: number;
+    failed_run_count: number;
+    incomplete_run_count: number;
+    average_health_score: number | null;
+    latest_acquisition: string | null;
+  };
+  runs: Array<{
+    run_id: number;
+    sample_name: string;
+    hye_tag: string;
+    concentration: string | null;
+    acquisition_timestamp: string | null;
+    file_path: string | null;
+    pair_id: string | null;
+    pair_order: number | null;
+    hyea_file: string | null;
+    hyeb_file: string | null;
+    health_status: "pass" | "warning" | "failed" | "incomplete";
+    health_score: number | null;
+    worst_relative_error: number | null;
+    metrics: Array<{
+      species: string;
+      n_proteins: number;
+      median_ratio: number | null;
+      mean_ratio: number | null;
+      cv_percentage: number | null;
+      ideal_ratio: number | null;
+      relative_error: number | null;
+    }>;
+  }>;
+};
+
 export type QcOverview = {
   program: "hye" | "prtc";
   configured: boolean;

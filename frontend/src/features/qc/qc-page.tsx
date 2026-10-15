@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HyeRunExplorer } from "@/features/qc/hye-run-explorer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fetchAcquisitions,
@@ -170,6 +171,7 @@ export default function QcPage() {
         </section>
 
         <TabsContent value="hye" className="grid gap-4">
+          <HyeRunExplorer />
           <section className="grid gap-4 xl:grid-cols-[1fr_360px]">
             <Card>
               <CardHeader>

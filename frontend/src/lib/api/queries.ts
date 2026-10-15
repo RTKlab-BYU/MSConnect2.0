@@ -9,6 +9,7 @@ import type {
   DiannPreflightResponse,
   Experiment,
   FindingsWorkspaceResponse,
+  HyeRunHistory,
   DirectUploadSession,
   FileMatchException,
   InstrumentConfiguration,
@@ -83,6 +84,7 @@ export const queryKeys = {
   acquisitions: (params: ListParams) => ["acquisition-worklists", params] as const,
   qcOverview: (params?: ListParams) => ["qc", "overview", params] as const,
   qcDetails: (params?: ListParams) => ["qc", "details", params] as const,
+  hyeRunHistory: (params?: ListParams) => ["qc", "hye-runs", params] as const,
   intakeRequests: (params?: ListParams) => ["intake-requests", params] as const,
   intakeMetrics: () => ["intake-requests", "metrics"] as const,
 };
@@ -439,4 +441,12 @@ export function fetchQcDetails(params?: ListParams): Promise<QcDetails> {
     if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
   });
   return getResource<QcDetails>(`/qc/details/${query.toString() ? `?${query}` : ""}`);
+}
+
+export function fetchHyeRunHistory(params?: ListParams): Promise<HyeRunHistory> {
+  const query = new URLSearchParams();
+  Object.entries(params ?? {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
+  });
+  return getResource<HyeRunHistory>(`/qc/hye-runs/${query.toString() ? `?${query}` : ""}`);
 }
