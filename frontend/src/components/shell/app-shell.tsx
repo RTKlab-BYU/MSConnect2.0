@@ -15,6 +15,11 @@ const collaboratorNavItems = [
   { to: "/submissions", label: "Submissions", icon: ClipboardList },
 ];
 
+const researcherNavItems = [
+  ...collaboratorNavItems,
+  { to: "/qc/instrument", label: "QC", icon: Microscope },
+];
+
 const operatorNavItems = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/projects", label: "Projects", icon: FlaskConical },
@@ -36,7 +41,11 @@ export function AppShell() {
     queryFn: fetchCurrentUser,
   });
   const currentUser = currentUserQuery.data;
-  const navItems = isOperatorRole(currentUser?.global_role) ? operatorNavItems : collaboratorNavItems;
+  const navItems = isOperatorRole(currentUser?.global_role)
+    ? operatorNavItems
+    : currentUser?.global_role === "researcher"
+      ? researcherNavItems
+      : collaboratorNavItems;
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

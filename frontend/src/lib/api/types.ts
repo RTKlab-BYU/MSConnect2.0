@@ -916,7 +916,7 @@ export type HyeRunHistory = {
 };
 
 export type QcOverview = {
-  program: "hye" | "prtc";
+  program: "hye" | "prtc" | "instrument";
   configured: boolean;
   qc_injection_count: number;
   complete_pair_count: number;
@@ -1003,7 +1003,7 @@ export type QcMachineSeriesPoint = {
 };
 
 export type QcDetails = {
-  program: "hye" | "prtc";
+  program: "hye" | "prtc" | "instrument";
   configured: boolean;
   thresholds: {
     pass_relative_error: number;
@@ -1014,6 +1014,29 @@ export type QcDetails = {
   runs?: QcPrtcRun[];
   machine_summaries?: QcMachineSummary[];
   machine_series?: QcMachineSeriesPoint[];
+  instrument_runs?: InstrumentQcRun[];
+};
+
+export type InstrumentQcRun = {
+  raw_file_id: EntityId;
+  run_id: EntityId;
+  run_name: string;
+  sample_name: string;
+  filename: string;
+  status: "available";
+  acquired_at: string | null;
+  instrument_label: string;
+  instrument_key: string;
+  project_id: EntityId;
+  project_code: string;
+  traces: Array<{
+    name: string;
+    point_count: number;
+    min_intensity: number;
+    max_intensity: number;
+    mean_intensity: number;
+    points: Array<{ time_min: number; intensity: number }>;
+  }>;
 };
 
 export type QcPrtcRun = {

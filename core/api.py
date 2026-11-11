@@ -792,6 +792,7 @@ class QcDetailsSerializer(serializers.Serializer):
     empty_message = serializers.CharField(allow_blank=True)
     pairs = serializers.ListField(child=serializers.DictField(), allow_empty=True)
     runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
+    instrument_runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_summaries = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_series = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
 
@@ -2849,7 +2850,7 @@ class FileMatchExceptionViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class QcApiMixin:
-    qc_programs = {"hye", "prtc"}
+    qc_programs = {"hye", "prtc", "instrument"}
     hye_ideal = {
         "Homo sapiens": {"a": 0.65, "b": 0.65},
         "Saccharomyces cerevisiae": {"a": 0.30, "b": 0.15},
@@ -2932,7 +2933,84 @@ class QcApiMixin:
         program = self.requested_program()
         if program == "prtc":
             return self.prtc_payload()
+        if program == "instrument":
+            return self.instrument_payload()
         return self.hye_payload()
+
+    def instrument_payload(self):
+        queryset = RawFile.objects.filter(metadata__has_key="instrument_qc").select_related(
+            "run",
+            "run__sample",
+            "run__sample__experiment",
+            "run__sample__experiment__project",
+        )
+        if not is_admin(self.request.user):
+            lab_ids = active_lab_ids(self.request.user)
+            queryset = queryset.filter(run__sample__experiment__project__lab_id__in=lab_ids)
+        project_filter = self.request.query_params.get("project")
+        worklist_filter = self.request.query_params.get("worklist")
+        if project_filter:
+            queryset = queryset.filter(run__sample__experiment__project_id=project_filter)
+        if worklist_filter:
+            queryset = queryset.filter(run__worklist_entry__worklist_id=worklist_filter)
+
+        runs = []
+        for raw_file in queryset.order_by("-acquired_at", "-id"):
+            run = raw_file.run
+            if not run:
+                continue
+            metadata = raw_file.metadata.get("instrument_qc") or {}
+            instrument = metadata.get("instrument") or {}
+            machine_key = str(instrument.get("key") or "unassigned")
+            machine_label = str(instrument.get("label") or "Unassigned instrument")
+            completed_at = raw_file.acquired_at or run.acquisition_ended_at or run.acquisition_started_at
+            if not self.qc_matches_filters(
+                machine_key=machine_key,
+                project_id=run.sample.experiment.project_id,
+                run_ids=(run.id,),
+                completed_at=completed_at,
+            ):
+                continue
+            runs.append(
+                {
+                    "raw_file_id": raw_file.id,
+                    "run_id": run.id,
+                    "run_name": run.run_name,
+                    "sample_name": run.sample.name,
+                    "filename": raw_file.filename,
+                    "status": "available",
+                    "acquired_at": completed_at.isoformat() if completed_at else None,
+                    "instrument_label": machine_label,
+                    "instrument_key": machine_key,
+                    "project_id": run.sample.experiment.project_id,
+                    "project_code": run.sample.experiment.project.code,
+                    "traces": metadata.get("traces") or [],
+                }
+            )
+
+        configured = bool(runs)
+        latest = next((item["acquired_at"] for item in runs if item["acquired_at"]), None)
+        overview = {
+            "program": "instrument",
+            "configured": configured,
+            "qc_injection_count": len(runs),
+            "complete_pair_count": 0,
+            "out_of_spec_pair_count": 0,
+            "missing_raw_file_count": 0,
+            "latest_completed_at": latest,
+            "pair_status_counts": ([{"status": "available", "count": len(runs)}] if runs else []),
+            "empty_message": "No instrument QC acquisitions with chromatogram data are available in this scope." if not runs else "",
+        }
+        details = {
+            "program": "instrument",
+            "configured": configured,
+            "thresholds": {"pass_relative_error": self.pass_relative_error, "warning_relative_error": self.warning_relative_error},
+            "empty_message": overview["empty_message"],
+            "pairs": [],
+            "runs": [],
+            "instrument_runs": runs,
+        }
+        return {"overview": overview, "details": details}
 
     def prtc_payload(self):
         entries = []

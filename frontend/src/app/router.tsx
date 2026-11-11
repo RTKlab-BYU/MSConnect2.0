@@ -110,6 +110,14 @@ export const router = createBrowserRouter(
           ),
         },
         {
+          path: "qc/instrument",
+          element: (
+            <RoleGuard allow={["admin", "pi", "researcher"]}>
+              <Suspense fallback={<RouteFallback label="Loading instrument QC workspace" />}><QcPage /></Suspense>
+            </RoleGuard>
+          ),
+        },
+        {
           path: "qc/hye/:worklistId/:pairLabel",
           element: (
             <RoleGuard allow={["admin", "pi"]}>

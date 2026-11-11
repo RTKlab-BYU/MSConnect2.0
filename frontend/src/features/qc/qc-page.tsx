@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { MetricCard, PageHero } from "@/components/layout/page-section";
 import { MachineTrendChart } from "@/components/data/machine-trend-chart";
@@ -12,18 +13,26 @@ import { HyeRunExplorer } from "@/features/qc/hye-run-explorer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fetchAcquisitions,
+  fetchCurrentUser,
   fetchProjects,
   fetchQcDetails,
   fetchQcOverview,
   queryKeys,
 } from "@/lib/api/queries";
 import { formatDate } from "@/lib/format";
+import { isOperatorRole } from "@/lib/ui-surface";
 
 export default function QcPage() {
+  const currentUserQuery = useQuery({ queryKey: queryKeys.currentUser(), queryFn: fetchCurrentUser });
+  const canViewPrtc = isOperatorRole(currentUserQuery.data?.global_role);
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const program = location.pathname.includes("/prtc") || searchParams.get("program") === "prtc" ? "prtc" : "hye";
+  const program = location.pathname.includes("/prtc") || (canViewPrtc && searchParams.get("program") === "prtc")
+    ? "prtc"
+    : location.pathname.includes("/instrument") || searchParams.get("program") === "instrument"
+      ? "instrument"
+      : "hye";
   const project = searchParams.get("project") ?? "all";
   const worklist = searchParams.get("worklist") ?? "all";
   const machine = searchParams.get("machine") ?? "all";
@@ -75,6 +84,7 @@ export default function QcPage() {
   const overview = overviewQuery.data;
   const details = detailsQuery.data;
   const prtcRuns = details?.runs ?? [];
+  const instrumentRuns = details?.instrument_runs ?? [];
   const machineSummaries = details?.machine_summaries ?? [];
   const machineSeries = details?.machine_series ?? [];
   const passThreshold = details ? Math.round(details.thresholds.pass_relative_error * 100) : 20;
@@ -89,25 +99,30 @@ export default function QcPage() {
       <PageHero
         eyebrow="Assay health"
         title="QC"
-        description={program === "hye" ? "Ratio health across instrument configurations, projects, and individual control runs." : "Continuous Skyline monitoring for the PRTC peptide standard."}
+        description={program === "hye" ? "Ratio health across instrument configurations, projects, and individual control runs." : program === "prtc" ? "Continuous Skyline monitoring for the PRTC peptide standard." : "Single-run instrument health from Bruker BPC and TIC chromatograms."}
         actions={
           <>
             <StatusBadge status="qc" />
-            <StatusBadge status={program === "hye" ? "pass" : "warning"} />
+            <StatusBadge status={program === "hye" ? "pass" : program === "prtc" ? "warning" : "complete"} />
           </>
         }
       />
 
-      <Tabs value={program} onValueChange={(value) => navigate(value === "prtc" ? "/qc/prtc" : "/qc/hye")}>
+      <Tabs value={program} onValueChange={(value) => {
+        if (value === "prtc") navigate("/qc/prtc");
+        else if (value === "hye") navigate("/qc/hye");
+        else navigate("/qc/instrument");
+      }}>
         <TabsList>
-          <TabsTrigger value="hye">HYE</TabsTrigger>
-          <TabsTrigger value="prtc">PRTC</TabsTrigger>
+          {canViewPrtc ? <TabsTrigger value="hye">HYE</TabsTrigger> : null}
+          <TabsTrigger value="instrument">Instrument</TabsTrigger>
+          {canViewPrtc ? <TabsTrigger value="prtc">PRTC</TabsTrigger> : null}
         </TabsList>
 
         <Card>
           <CardHeader>
             <CardTitle>QC filters</CardTitle>
-            <CardDescription>Scope HYE pseudo-project reporting by project or acquisition worklist.</CardDescription>
+            <CardDescription>{program === "instrument" ? "Filter instrument QC acquisitions by project, worklist, instrument, and acquisition date." : "Scope QC reporting by project or acquisition worklist."}</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -141,7 +156,7 @@ export default function QcPage() {
                 <SelectTrigger><SelectValue placeholder="Machine" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All machines</SelectItem>
-                  {machineSummaries.map((item) => <SelectItem key={item.machine_key} value={item.machine_key}>{item.machine_label}</SelectItem>)}
+                  {(program === "instrument" ? instrumentRuns.map((run) => ({ machine_key: run.instrument_key, machine_label: run.instrument_label })) : machineSummaries).filter((item, index, items) => items.findIndex((other) => other.machine_key === item.machine_key) === index).map((item) => <SelectItem key={item.machine_key} value={item.machine_key}>{item.machine_label}</SelectItem>)}
                 </SelectContent>
               </Select>
               {program === "hye" ? <Select value={metric} onValueChange={(value) => updateParam("metric", value)}>
@@ -161,14 +176,19 @@ export default function QcPage() {
           </CardContent>
         </Card>
 
-        <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        {program === "instrument" ? <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <MetricCard label="Instrument QC runs" value={overview?.qc_injection_count ?? "-"} detail="acquisitions in scope" />
+          <MetricCard label="Chromatograms" value={instrumentRuns.reduce((total, run) => total + run.traces.length, 0)} detail="BPC and TIC traces available" />
+          <MetricCard label="Instruments" value={new Set(instrumentRuns.map((run) => run.instrument_key)).size} detail="distinct instrument identities" />
+          <MetricCard label="Latest acquisition" value={formatDate(overview?.latest_completed_at)} detail="most recent run in scope" />
+        </section> : <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
           <MetricCard label="QC Injections" value={overview?.qc_injection_count ?? "-"} detail="control runs in scope" />
           <MetricCard label="Complete Pairs" value={overview?.complete_pair_count ?? "-"} detail="A/B pairs with quant output" />
           <MetricCard label="Out of Spec" value={overview?.out_of_spec_pair_count ?? "-"} detail="warning or failed pairs" />
           <MetricCard label="Missing Raw" value={overview?.missing_raw_file_count ?? "-"} detail="expected QC files not uploaded" />
           <MetricCard label="Latest Complete" value={formatDate(overview?.latest_completed_at)} detail="most recent finished pair" />
           <MetricCard label="HYE Health" value={healthScore === null ? "-" : `${healthScore}/100`} detail="ratio and completeness indicator" />
-        </section>
+        </section>}
 
         <TabsContent value="hye" className="grid gap-4">
           <HyeRunExplorer />
@@ -356,6 +376,44 @@ export default function QcPage() {
               </CardHeader>
             </Card>
           )}
+        </TabsContent>
+
+        <TabsContent value="instrument" className="grid gap-4">
+          {instrumentRuns.length ? instrumentRuns.map((run) => (
+            <Card key={run.raw_file_id}>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold uppercase text-muted-foreground">{run.project_code} · {run.instrument_label}</div>
+                    <CardTitle className="mt-1">{run.sample_name}</CardTitle>
+                    <CardDescription className="mt-1">{run.filename} · {formatDate(run.acquired_at)}</CardDescription>
+                  </div>
+                  <Button asChild variant="secondary" size="sm"><Link to={`/projects/${run.project_id}`}>Open project</Link></Button>
+                </div>
+              </CardHeader>
+              <CardContent className="grid gap-4 lg:grid-cols-2">
+                {run.traces.map((trace) => (
+                  <Card key={trace.name} className="border-dashed">
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-base">{trace.name}</CardTitle>
+                      <CardDescription>{trace.point_count.toLocaleString()} points · min {formatMetric(trace.min_intensity)} · max {formatMetric(trace.max_intensity)} · mean {formatMetric(trace.mean_intensity)}</CardDescription>
+                    </CardHeader>
+                    <CardContent className="h-64">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={trace.points} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                          <XAxis dataKey="time_min" type="number" domain={["dataMin", "dataMax"]} tickFormatter={(value) => `${Number(value).toFixed(0)}m`} fontSize={11} />
+                          <YAxis tickFormatter={(value) => Number(value).toExponential(0)} width={58} fontSize={11} />
+                          <Tooltip labelFormatter={(value) => `${Number(value).toFixed(2)} min`} formatter={(value) => typeof value === "number" ? value.toLocaleString() : String(value ?? "-")} />
+                          <Area type="monotone" dataKey="intensity" stroke="hsl(var(--primary))" fill="hsl(var(--primary) / 0.18)" isAnimationActive={false} />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </CardContent>
+                  </Card>
+                ))}
+              </CardContent>
+            </Card>
+          )) : <Card><CardHeader><CardTitle>No instrument QC acquisitions</CardTitle><CardDescription>{details?.empty_message || "No Bruker acquisitions with chromatogram data are available in this scope."}</CardDescription></CardHeader></Card>}
         </TabsContent>
 
         <TabsContent value="prtc" className="grid gap-4">
