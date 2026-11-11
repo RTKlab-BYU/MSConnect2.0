@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -9,31 +10,28 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { HyeRunExplorer } from "@/features/qc/hye-run-explorer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fetchAcquisitions,
-  fetchCurrentUser,
+  fetchExperiments,
   fetchProjects,
   fetchQcDetails,
   fetchQcOverview,
   queryKeys,
 } from "@/lib/api/queries";
 import { formatDate } from "@/lib/format";
-import { isOperatorRole } from "@/lib/ui-surface";
 
 export default function QcPage() {
-  const currentUserQuery = useQuery({ queryKey: queryKeys.currentUser(), queryFn: fetchCurrentUser });
-  const canViewPrtc = isOperatorRole(currentUserQuery.data?.global_role);
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const program = location.pathname.includes("/prtc") || (canViewPrtc && searchParams.get("program") === "prtc")
+  const program = location.pathname.includes("/prtc") || searchParams.get("program") === "prtc"
     ? "prtc"
     : location.pathname.includes("/instrument") || searchParams.get("program") === "instrument"
       ? "instrument"
       : "hye";
   const project = searchParams.get("project") ?? "all";
+  const experiment = searchParams.get("experiment") ?? "all";
   const worklist = searchParams.get("worklist") ?? "all";
   const machine = searchParams.get("machine") ?? "all";
   const start = searchParams.get("start") ?? "";
@@ -49,6 +47,10 @@ export default function QcPage() {
     }
     if (key === "project") {
       next.delete("worklist");
+      next.delete("experiment");
+    }
+    if (key === "experiment") {
+      next.delete("worklist");
     }
     setSearchParams(next, { replace: true });
   }
@@ -56,6 +58,7 @@ export default function QcPage() {
   const qcParams = {
     program,
     project: project === "all" ? "" : project,
+    experiment: experiment === "all" ? "" : experiment,
     worklist: worklist === "all" ? "" : worklist,
     machine: machine === "all" ? "" : machine,
     start,
@@ -67,18 +70,23 @@ export default function QcPage() {
     queryFn: () => fetchProjects({ page_size: 200 }),
   });
   const worklistsQuery = useQuery({
-    queryKey: queryKeys.acquisitions({ page_size: 200, project: project === "all" ? "" : project }),
-    queryFn: () => fetchAcquisitions({ page_size: 200, project: project === "all" ? "" : project }),
+    queryKey: queryKeys.acquisitions({ page_size: 200, project: project === "all" ? "" : project, experiment: experiment === "all" ? "" : experiment }),
+    queryFn: () => fetchAcquisitions({ page_size: 200, project: project === "all" ? "" : project, experiment: experiment === "all" ? "" : experiment }),
+  });
+  const experimentsQuery = useQuery({
+    queryKey: queryKeys.projectExperiments(project === "all" ? 0 : Number(project)),
+    queryFn: () => fetchExperiments({ page_size: 200, project: project === "all" ? "" : project }),
+    enabled: project !== "all",
   });
   const overviewQuery = useQuery({
     queryKey: queryKeys.qcOverview(qcParams),
     queryFn: () => fetchQcOverview(qcParams),
-    refetchInterval: 20_000,
+    refetchInterval: 5_000,
   });
   const detailsQuery = useQuery({
     queryKey: queryKeys.qcDetails(qcParams),
     queryFn: () => fetchQcDetails(qcParams),
-    refetchInterval: 20_000,
+    refetchInterval: 5_000,
   });
 
   const overview = overviewQuery.data;
@@ -91,6 +99,20 @@ export default function QcPage() {
   const warningThreshold = details ? Math.round(details.thresholds.warning_relative_error * 100) : 50;
   const healthValues = (details?.pairs ?? []).map((pair) => pair.health_score).filter((value): value is number => value !== null);
   const healthScore = healthValues.length ? Math.round(healthValues.reduce((sum, value) => sum + value, 0) / healthValues.length) : null;
+  const hyeProjects = useMemo(() => {
+    const pairsByProject = new Map<number, NonNullable<typeof details>["pairs"]>();
+    for (const pair of details?.pairs ?? []) {
+      pairsByProject.set(pair.project_id, [...(pairsByProject.get(pair.project_id) ?? []), pair]);
+    }
+    return (projectsQuery.data?.results ?? [])
+      .filter((item) => pairsByProject.has(Number(item.id)))
+      .map((item) => {
+        const pairs = pairsByProject.get(Number(item.id)) ?? [];
+        const completeCount = pairs.filter((pair) => Boolean(pair.completed_at)).length;
+        const latestCompleted = pairs.map((pair) => pair.completed_at).filter((value): value is string => Boolean(value)).sort().at(-1) ?? null;
+        return { project: item, pairs, completeCount, latestCompleted };
+      });
+  }, [details?.pairs, projectsQuery.data?.results]);
 
   return (
     <div className="grid gap-4">
@@ -99,7 +121,7 @@ export default function QcPage() {
       <PageHero
         eyebrow="Assay health"
         title="QC"
-        description={program === "hye" ? "Ratio health across instrument configurations, projects, and individual control runs." : program === "prtc" ? "Continuous Skyline monitoring for the PRTC peptide standard." : "Single-run instrument health from Bruker BPC and TIC chromatograms."}
+        description={program === "hye" ? "Projects with HYE controls. Select a project to review its pair summary and sequence files." : program === "prtc" ? "Continuous Skyline monitoring for the PRTC peptide standard." : "Single-run instrument health from Bruker BPC and TIC chromatograms."}
         actions={
           <>
             <StatusBadge status="qc" />
@@ -108,18 +130,14 @@ export default function QcPage() {
         }
       />
 
-      <Tabs value={program} onValueChange={(value) => {
-        if (value === "prtc") navigate("/qc/prtc");
-        else if (value === "hye") navigate("/qc/hye");
-        else navigate("/qc/instrument");
-      }}>
+      <Tabs className="grid gap-4" value={program} onValueChange={(value) => navigate(value === "prtc" ? "/qc/prtc" : value === "instrument" ? "/qc/instrument" : "/qc/hye")}>
         <TabsList>
-          {canViewPrtc ? <TabsTrigger value="hye">HYE</TabsTrigger> : null}
+          <TabsTrigger value="hye">HYE</TabsTrigger>
           <TabsTrigger value="instrument">Instrument</TabsTrigger>
-          {canViewPrtc ? <TabsTrigger value="prtc">PRTC</TabsTrigger> : null}
+          <TabsTrigger value="prtc">PRTC</TabsTrigger>
         </TabsList>
 
-        <Card>
+        {program !== "hye" || project !== "all" ? <Card>
           <CardHeader>
             <CardTitle>QC filters</CardTitle>
             <CardDescription>{program === "instrument" ? "Filter instrument QC acquisitions by project, worklist, instrument, and acquisition date." : "Scope QC reporting by project or acquisition worklist."}</CardDescription>
@@ -139,6 +157,13 @@ export default function QcPage() {
                   ))}
                 </SelectContent>
               </Select>
+              {project !== "all" ? <Select value={experiment} onValueChange={(value) => updateParam("experiment", value)}>
+                <SelectTrigger><SelectValue placeholder="Experiment" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All experiments</SelectItem>
+                  {(experimentsQuery.data?.results ?? []).map((item) => <SelectItem key={item.id} value={String(item.id)}>{item.name}</SelectItem>)}
+                </SelectContent>
+              </Select> : null}
               <Select value={worklist} onValueChange={(value) => updateParam("worklist", value)}>
                 <SelectTrigger>
                   <SelectValue placeholder="Worklist" />
@@ -169,71 +194,60 @@ export default function QcPage() {
                   <SelectItem value="ratio_escherichia_coli">E. coli B/A ratio</SelectItem>
                 </SelectContent>
               </Select> : null}
-              <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">From<input className="h-10 rounded-xl border bg-background px-3 text-sm font-normal text-foreground" type="date" value={start} onChange={(event) => updateParam("start", event.target.value)} /></label>
-              <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">To<input className="h-10 rounded-xl border bg-background px-3 text-sm font-normal text-foreground" type="date" value={end} onChange={(event) => updateParam("end", event.target.value)} /></label>
-              <div className="rounded-2xl border bg-secondary/35 px-4 py-3 text-sm text-muted-foreground">Ratios within {passThreshold}% pass; warning extends to {warningThreshold}%.</div>
+              <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">From<input className="h-10 rounded-md border border-transparent bg-muted px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" type="date" value={start} onChange={(event) => updateParam("start", event.target.value)} /></label>
+              <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">To<input className="h-10 rounded-md border border-transparent bg-muted px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" type="date" value={end} onChange={(event) => updateParam("end", event.target.value)} /></label>
+              <div className="rounded-md bg-muted px-4 py-3 text-sm text-muted-foreground">{program === "instrument" ? "Instrument chromatograms are shown for available acquisitions." : `Ratios within ${passThreshold}% pass; warning extends to ${warningThreshold}%.`}</div>
             </div>
           </CardContent>
-        </Card>
+        </Card> : null}
 
         {program === "instrument" ? <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <MetricCard label="Instrument QC runs" value={overview?.qc_injection_count ?? "-"} detail="acquisitions in scope" />
           <MetricCard label="Chromatograms" value={instrumentRuns.reduce((total, run) => total + run.traces.length, 0)} detail="BPC and TIC traces available" />
           <MetricCard label="Instruments" value={new Set(instrumentRuns.map((run) => run.instrument_key)).size} detail="distinct instrument identities" />
           <MetricCard label="Latest acquisition" value={formatDate(overview?.latest_completed_at)} detail="most recent run in scope" />
-        </section> : <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        </section> : program === "prtc" || project !== "all" ? <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
           <MetricCard label="QC Injections" value={overview?.qc_injection_count ?? "-"} detail="control runs in scope" />
           <MetricCard label="Complete Pairs" value={overview?.complete_pair_count ?? "-"} detail="A/B pairs with quant output" />
           <MetricCard label="Out of Spec" value={overview?.out_of_spec_pair_count ?? "-"} detail="warning or failed pairs" />
           <MetricCard label="Missing Raw" value={overview?.missing_raw_file_count ?? "-"} detail="expected QC files not uploaded" />
           <MetricCard label="Latest Complete" value={formatDate(overview?.latest_completed_at)} detail="most recent finished pair" />
           <MetricCard label="HYE Health" value={healthScore === null ? "-" : `${healthScore}/100`} detail="ratio and completeness indicator" />
-        </section>}
+        </section> : null}
 
-        <TabsContent value="hye" className="grid gap-4">
-          <HyeRunExplorer />
-          <section className="grid gap-4 xl:grid-cols-[1fr_360px]">
-            <Card>
-              <CardHeader>
-                <CardTitle>Expected HYE composition</CardTitle>
-                <CardDescription>Human remains constant while Yeast and E. coli shift between A and B.</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <table className="w-full text-sm">
-                  <thead className="text-left text-xs uppercase text-muted-foreground">
-                    <tr>
-                      <th className="border-b py-2">Organism</th>
-                      <th className="border-b py-2">A</th>
-                      <th className="border-b py-2">B</th>
-                      <th className="border-b py-2">Ideal B/A</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="border-b">
-                      <td className="py-2 font-medium">Homo sapiens</td>
-                      <td className="py-2">0.65</td>
-                      <td className="py-2">0.65</td>
-                      <td className="py-2">1.00</td>
-                    </tr>
-                    <tr className="border-b">
-                      <td className="py-2 font-medium">Saccharomyces cerevisiae</td>
-                      <td className="py-2">0.30</td>
-                      <td className="py-2">0.15</td>
-                      <td className="py-2">0.50</td>
-                    </tr>
-                    <tr>
-                      <td className="py-2 font-medium">Escherichia coli</td>
-                      <td className="py-2">0.05</td>
-                      <td className="py-2">0.20</td>
-                      <td className="py-2">4.00</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </CardContent>
-            </Card>
-
-          </section>
-
+        <TabsContent value="hye" className="mt-0 grid gap-4">
+          {project === "all" ? (
+            <section className="grid gap-3">
+              <div className="grid gap-1">
+                <h2 className="text-lg font-semibold">HYE projects</h2>
+                <p className="text-sm text-muted-foreground">Projects with tagged HYE pairs. Open one to review its summary and sequence files.</p>
+              </div>
+              {hyeProjects.length ? hyeProjects.map(({ project: item, pairs, completeCount, latestCompleted }) => (
+                <Link key={item.id} to={`/qc/hye?project=${item.id}`} className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <Card className="transition-colors hover:border-primary/50">
+                    <CardHeader className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                      <div className="min-w-0">
+                        <CardTitle className="break-words">{item.code} · {item.title}</CardTitle>
+                        <CardDescription className="mt-1">Latest HYE result: {formatDate(latestCompleted)}</CardDescription>
+                      </div>
+                      <div className="flex flex-wrap gap-2 text-sm">
+                        <StatusBadge status={completeCount === pairs.length ? "complete" : "warning"} />
+                        <span className="rounded-md bg-muted px-3 py-1.5">{pairs.length} {pairs.length === 1 ? "pair" : "pairs"}</span>
+                        <span className="rounded-md bg-muted px-3 py-1.5">{completeCount} complete</span>
+                      </div>
+                    </CardHeader>
+                  </Card>
+                </Link>
+              )) : (
+                <Card><CardHeader><CardTitle>No HYE projects yet</CardTitle><CardDescription>{details?.empty_message || "Projects will appear after worklists with HYE samples are imported."}</CardDescription></CardHeader></Card>
+              )}
+            </section>
+          ) : (
+            <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button asChild variant="secondary" size="sm"><Link to="/qc/hye">All HYE projects</Link></Button>
+            <span className="text-sm text-muted-foreground">HYE pair summaries and sequence files for the selected project.</span>
+          </div>
           {machineSummaries.length ? (
             <section className="grid gap-4">
               {machineSummaries.map((machine) => (
@@ -253,18 +267,26 @@ export default function QcPage() {
             details.pairs.map((pair) => (
               <Card key={`${pair.worklist_id}-${pair.pair_label}`}>
                 <CardHeader>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold uppercase text-muted-foreground">{pair.worklist_name}</div>
-                      <CardTitle className="mt-1">{pair.pair_label}</CardTitle>
-                      <CardDescription className="mt-2">
-                        <span className="font-medium">A:</span> {pair.a_filename || pair.a_run_name || "Missing"}{" "}
-                        <span className="ml-3 font-medium">B:</span> {pair.b_filename || pair.b_run_name || "Missing"}
-                      </CardDescription>
+                  <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+                    <div className="min-w-0">
+                      <div className="break-words text-xs font-bold uppercase text-muted-foreground">{pair.worklist_name}</div>
+                      <CardTitle className="mt-1 break-all">{pair.pair_label}</CardTitle>
+                      <dl className="mt-3 grid min-w-0 gap-1.5">
+                        <div className="grid min-w-0 grid-cols-[1.25rem_minmax(0,1fr)] gap-2 rounded-md bg-muted px-2.5 py-2 text-sm">
+                          <dt className="font-bold text-muted-foreground">A</dt>
+                          <dd className="min-w-0 break-all font-mono text-xs leading-5">{pair.a_filename || pair.a_run_name || "Missing"}</dd>
+                        </div>
+                        <div className="grid min-w-0 grid-cols-[1.25rem_minmax(0,1fr)] gap-2 rounded-md bg-muted px-2.5 py-2 text-sm">
+                          <dt className="font-bold text-muted-foreground">B</dt>
+                          <dd className="min-w-0 break-all font-mono text-xs leading-5">{pair.b_filename || pair.b_run_name || "Missing"}</dd>
+                        </div>
+                      </dl>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge status={pair.status} />
-                      <StatusBadge status={pair.machine_key === "unassigned" ? "warning" : "complete"} />
+                      <span className={`rounded-sm px-2 py-1 text-xs font-semibold ${pair.machine_key === "unassigned" ? "bg-warning/10 text-warning" : "bg-success/10 text-success"}`}>
+                        {pair.machine_key === "unassigned" ? "Machine unassigned" : "Machine assigned"}
+                      </span>
                       <Button asChild variant="secondary" size="sm">
                         <Link to={`/projects/${pair.project_id}`}>{pair.project_code}</Link>
                       </Button>
@@ -275,20 +297,20 @@ export default function QcPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="grid gap-3">
-                  <div className="grid gap-3 md:grid-cols-3">
-                    <div className="rounded-2xl border bg-secondary/20 px-3 py-2 text-sm">
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    <div className="rounded-md bg-muted px-3 py-2 text-sm">
                       <div className="text-xs font-bold uppercase text-muted-foreground">Shared Proteins</div>
                       <div className="mt-1 text-lg font-semibold">{pair.shared_total_n}</div>
                     </div>
-                    <div className="rounded-2xl border bg-secondary/20 px-3 py-2 text-sm">
+                    <div className="rounded-md bg-muted px-3 py-2 text-sm">
                       <div className="text-xs font-bold uppercase text-muted-foreground">Completed</div>
                       <div className="mt-1 text-lg font-semibold">{formatDate(pair.completed_at)}</div>
                     </div>
-                    <div className="rounded-2xl border bg-secondary/20 px-3 py-2 text-sm">
+                    <div className="rounded-md bg-muted px-3 py-2 text-sm">
                       <div className="text-xs font-bold uppercase text-muted-foreground">Project</div>
                       <div className="mt-1 text-lg font-semibold">{pair.project_code}</div>
                     </div>
-                    <div className="rounded-2xl border bg-secondary/20 px-3 py-2 text-sm">
+                    <div className="rounded-md bg-muted px-3 py-2 text-sm">
                       <div className="text-xs font-bold uppercase text-muted-foreground">Machine</div>
                       <div className="mt-1 text-lg font-semibold">{pair.machine_label}</div>
                     </div>
@@ -297,19 +319,19 @@ export default function QcPage() {
                     <table className="w-full min-w-[840px] text-sm">
                       <thead className="text-left text-xs uppercase text-muted-foreground">
                         <tr>
-                          <th className="border-b px-2 py-2">Organism</th>
-                          <th className="border-b px-2 py-2">Status</th>
-                          <th className="border-b px-2 py-2">Shared N</th>
-                          <th className="border-b px-2 py-2">Median log2 A</th>
-                          <th className="border-b px-2 py-2">Median log2 B</th>
-                          <th className="border-b px-2 py-2">Observed B/A</th>
-                          <th className="border-b px-2 py-2">Ideal B/A</th>
-                          <th className="border-b px-2 py-2">Relative Error</th>
+                          <th className="border-b border-border/60 px-2 py-2">Organism</th>
+                          <th className="border-b border-border/60 px-2 py-2">Status</th>
+                          <th className="border-b border-border/60 px-2 py-2">Shared N</th>
+                          <th className="border-b border-border/60 px-2 py-2">Median log2 A</th>
+                          <th className="border-b border-border/60 px-2 py-2">Median log2 B</th>
+                          <th className="border-b border-border/60 px-2 py-2">Observed B/A</th>
+                          <th className="border-b border-border/60 px-2 py-2">Ideal B/A</th>
+                          <th className="border-b border-border/60 px-2 py-2">Relative Error</th>
                         </tr>
                       </thead>
                       <tbody>
                         {pair.organisms.map((organism) => (
-                          <tr key={organism.organism} className="border-b last:border-b-0">
+                          <tr key={organism.organism} className="border-b border-border/50 last:border-b-0">
                             <td className="px-2 py-2 font-medium">{organism.organism}</td>
                             <td className="px-2 py-2">
                               <StatusBadge status={organism.status} />
@@ -376,9 +398,11 @@ export default function QcPage() {
               </CardHeader>
             </Card>
           )}
+            </>
+          )}
         </TabsContent>
 
-        <TabsContent value="instrument" className="grid gap-4">
+        <TabsContent value="instrument" className="mt-0 grid gap-4">
           {instrumentRuns.length ? instrumentRuns.map((run) => (
             <Card key={run.raw_file_id}>
               <CardHeader>
@@ -416,7 +440,7 @@ export default function QcPage() {
           )) : <Card><CardHeader><CardTitle>No instrument QC acquisitions</CardTitle><CardDescription>{details?.empty_message || "No Bruker acquisitions with chromatogram data are available in this scope."}</CardDescription></CardHeader></Card>}
         </TabsContent>
 
-        <TabsContent value="prtc" className="grid gap-4">
+        <TabsContent value="prtc" className="mt-0 grid gap-4">
           <Card>
             <CardHeader>
               <CardTitle>PRTC standards</CardTitle>
@@ -426,19 +450,19 @@ export default function QcPage() {
             </CardHeader>
             <CardContent className="grid gap-3">
               <div className="grid gap-3 md:grid-cols-3">
-                <div className="rounded-2xl border bg-secondary/20 px-3 py-3">
+                <div className="rounded-md bg-muted px-3 py-3">
                   <div className="text-xs font-bold uppercase text-muted-foreground">Completed PRTC</div>
                   <div className="mt-2 text-xl font-bold">{prtcRuns.length}</div>
                   <div className="mt-1 text-sm text-muted-foreground">Skyline jobs with saved stats</div>
                 </div>
-                <div className="rounded-2xl border bg-secondary/20 px-3 py-3">
+                <div className="rounded-md bg-muted px-3 py-3">
                   <div className="text-xs font-bold uppercase text-muted-foreground">Detected Peptides</div>
                   <div className="mt-2 text-xl font-bold">
                     {prtcRuns[0] ? `${prtcRuns[0].detected_peptide_count}/${prtcRuns[0].expected_peptide_count}` : "-"}
                   </div>
                   <div className="mt-1 text-sm text-muted-foreground">latest completed injection</div>
                 </div>
-                <div className="rounded-2xl border bg-secondary/20 px-3 py-3">
+                <div className="rounded-md bg-muted px-3 py-3">
                   <div className="text-xs font-bold uppercase text-muted-foreground">Max RT Shift</div>
                   <div className="mt-2 text-xl font-bold">{formatMetric(prtcRuns[0]?.max_abs_rt_shift_seconds, "s")}</div>
                   <div className="mt-1 text-sm text-muted-foreground">latest completed injection</div>
@@ -458,19 +482,19 @@ export default function QcPage() {
                   <table className="w-full min-w-[980px] text-sm">
                     <thead className="text-left text-xs uppercase text-muted-foreground">
                       <tr>
-                        <th className="border-b px-2 py-2">Run</th>
-                        <th className="border-b px-2 py-2">Status</th>
-                        <th className="border-b px-2 py-2">Peptides</th>
-                        <th className="border-b px-2 py-2">Total Area</th>
-                        <th className="border-b px-2 py-2">Mean RT Shift</th>
-                        <th className="border-b px-2 py-2">Max RT Shift</th>
-                        <th className="border-b px-2 py-2">Missing</th>
-                        <th className="border-b px-2 py-2">Completed</th>
+                        <th className="border-b border-border/60 px-2 py-2">Run</th>
+                        <th className="border-b border-border/60 px-2 py-2">Status</th>
+                        <th className="border-b border-border/60 px-2 py-2">Peptides</th>
+                        <th className="border-b border-border/60 px-2 py-2">Total Area</th>
+                        <th className="border-b border-border/60 px-2 py-2">Mean RT Shift</th>
+                        <th className="border-b border-border/60 px-2 py-2">Max RT Shift</th>
+                        <th className="border-b border-border/60 px-2 py-2">Missing</th>
+                        <th className="border-b border-border/60 px-2 py-2">Completed</th>
                       </tr>
                     </thead>
                     <tbody>
                       {prtcRuns.map((run) => (
-                        <tr key={run.job_id} className="border-b last:border-b-0">
+                        <tr key={run.job_id} className="border-b border-border/50 last:border-b-0">
                           <td className="px-2 py-2">
                             <div className="font-medium">{run.run_name || run.filename}</div>
                             <div className="text-xs text-muted-foreground">{run.filename}</div>

@@ -13,14 +13,13 @@ from openpyxl.styles import Border, Font, Protection, Side
 
 from .engine import run_worklist
 
-
 ALLOWED_SUFFIXES = {".xlsx", ".xlsm"}
 SAFE_FILENAME = re.compile(r"^[A-Za-z0-9._-]+$")
 ASSETS_ROOT = Path(__file__).resolve().parent / "assets"
 
 
-def results_root() -> Path:
-    root = Path(settings.MEDIA_ROOT) / "worklist_generator_results"
+def results_root(user_id: int) -> Path:
+    root = Path(settings.MEDIA_ROOT) / "worklist_generator_results" / str(user_id)
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -30,9 +29,9 @@ def _safe_stem(value: str, fallback: str) -> str:
     return stem or fallback
 
 
-def _job_directory() -> tuple[uuid.UUID, Path]:
+def _job_directory(user_id: int) -> tuple[uuid.UUID, Path]:
     job_id = uuid.uuid4()
-    job_dir = results_root() / str(job_id)
+    job_dir = results_root(user_id) / str(job_id)
     job_dir.mkdir(parents=True, exist_ok=False)
     return job_id, job_dir
 
@@ -76,7 +75,7 @@ def _metadata_groups(metadata_path: Path) -> tuple[str, list[str]]:
     return project_name, groups
 
 
-def generate_metadata_template(name: str, description: str, groups: list[str]) -> dict:
+def generate_metadata_template(user_id: int, name: str, description: str, groups: list[str]) -> dict:
     """Create the CLI-compatible metadata workbook for WLG stage 1."""
     if not isinstance(groups, list):
         raise ValueError("Conditions must be provided as a list.")
@@ -92,7 +91,7 @@ def generate_metadata_template(name: str, description: str, groups: list[str]) -
     if len(set(clean_groups)) != len(clean_groups):
         raise ValueError("Condition names must be unique.")
 
-    job_id, job_dir = _job_directory()
+    job_id, job_dir = _job_directory(user_id)
     target = job_dir / f"{_safe_stem(clean_name, 'worklist')}_metadata.xlsm"
     source = ASSETS_ROOT / "metadataTemplate8.xlsm"
     try:
@@ -149,9 +148,9 @@ def generate_metadata_template(name: str, description: str, groups: list[str]) -
     return {"job_id": str(job_id), "files": [_file_result(job_id, "metadata", target)]}
 
 
-def generate_worklist_template(uploaded_file) -> dict:
+def generate_worklist_template(user_id: int, uploaded_file) -> dict:
     """Create the CLI-compatible plate-layout workbook for WLG stage 2."""
-    job_id, job_dir = _job_directory()
+    job_id, job_dir = _job_directory(user_id)
     input_path: Path | None = None
     try:
         input_path = _save_upload(uploaded_file, Path(settings.MEDIA_ROOT) / "worklist_generator_uploads")
@@ -175,9 +174,9 @@ def generate_worklist_template(uploaded_file) -> dict:
     return {"job_id": str(job_id), "files": [_file_result(job_id, "worklist", target)]}
 
 
-def generate_worklists(uploaded_file) -> dict:
+def generate_worklists(user_id: int, uploaded_file) -> dict:
     """Persist one generated pair in an isolated, downloadable job directory."""
-    job_id, job_dir = _job_directory()
+    job_id, job_dir = _job_directory(user_id)
     input_path: Path | None = None
     try:
         input_path = _save_upload(uploaded_file, Path(settings.MEDIA_ROOT) / "worklist_generator_uploads")
@@ -196,10 +195,10 @@ def generate_worklists(uploaded_file) -> dict:
     return {"job_id": str(job_id), "files": files}
 
 
-def result_path(job_id: uuid.UUID, filename: str) -> Path | None:
+def result_path(user_id: int, job_id: uuid.UUID, filename: str) -> Path | None:
     if not SAFE_FILENAME.fullmatch(filename) or Path(filename).suffix.lower() not in {".csv", ".xlsx", ".xlsm"}:
         return None
-    root = (results_root() / str(job_id)).resolve()
+    root = (results_root(user_id) / str(job_id)).resolve()
     path = (root / filename).resolve()
     if path.parent != root or not path.is_file():
         return None

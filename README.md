@@ -75,6 +75,10 @@ The image build now compiles the React app and boots Django under a startup lock
 http://localhost/admin/
 ```
 
+For app-level invitations, role assignment, and email verification setup, see
+[`docs/user-access.md`](docs/user-access.md). The in-app admin page is
+`/app/admin/users/`.
+
 ## Local Push Checks
 
 Enable the repo-managed Git hooks once per clone:
@@ -204,7 +208,7 @@ Use these docs as the source of truth instead of spreading the same guidance acr
 
 ## Processing Agent
 
-The `processor` service claims queued `ProcessingJob` records from the main API, runs the configured local command, writes logs under `RESULTS_ROOT`, and reports completion or failure back to the API.
+The processor services claim jobs from the main API, run pinned engine commands on local networked workers or through the optional Slurm profile, and report artifacts back under `RESULTS_ROOT`. Stable watcher imports queue the per-sample jobs; the Analysis workspace can create snapshot-based project/experiment batches with a dependency-gated DIA-NN multi-file rollup. See `docs/processing-engines.md` for network storage and BYU Slurm setup.
 
 V1 pipeline execution is driven by `ProcessingPipeline.parameters`:
 
@@ -494,3 +498,17 @@ Then run:
 docker compose pull
 docker compose up -d
 ```
+
+## HYE Standard
+
+MSConnect uses this fixed HYE composition standard for QC ratios. `A` and `B`
+are the two HYE mixtures; `B/A` is the expected abundance ratio for each
+organism. Worklists and HYE QC results should use the standard profile recorded
+with the acquisition. Changes to these reference values require a new, named
+standard version so historical worklists retain their original QC basis.
+
+| Organism | A fraction | B fraction | Ideal B/A |
+| --- | ---: | ---: | ---: |
+| Homo sapiens | 0.65 | 0.65 | 1.00 |
+| Saccharomyces cerevisiae | 0.30 | 0.15 | 0.50 |
+| Escherichia coli | 0.05 | 0.20 | 4.00 |

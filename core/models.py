@@ -21,6 +21,14 @@ class UserRole(models.TextChoices):
     COLLABORATOR = "collaborator", "Collaborator"
 
 
+class LabMembershipRole(models.TextChoices):
+    ADMIN = "admin", "Admin"
+    PI = "pi", "PI"
+    FACILITY_MANAGER = "facility_manager", "Facility manager"
+    RESEARCHER = "researcher", "Researcher"
+    COLLABORATOR = "collaborator", "Collaborator"
+
+
 class ProjectStatus(models.TextChoices):
     ACTIVE = "active", "Active"
     PAUSED = "paused", "Paused"
@@ -139,6 +147,23 @@ class ProcessingStatus(models.TextChoices):
     COMPLETE = "complete", "Complete"
     FAILED = "failed", "Failed"
     RETRYING = "retrying", "Retrying"
+
+
+class AnalysisBatchStatus(models.TextChoices):
+    QUEUED = "queued", "Queued"
+    RUNNING = "running", "Running"
+    COMPLETE = "complete", "Complete"
+    FAILED = "failed", "Failed"
+
+
+class AnalysisExecutor(models.TextChoices):
+    LOCAL = "local", "Local processors"
+    SLURM = "slurm", "BYU Slurm"
+
+
+class ReferenceAssetType(models.TextChoices):
+    FASTA = "fasta", "FASTA"
+    SPECTRAL_LIBRARY = "spectral_library", "Spectral library"
 
 
 class PipelineEventType(models.TextChoices):
@@ -286,7 +311,7 @@ class UserProfile(TimestampedModel):
 class LabMembership(TimestampedModel):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_memberships")
     lab = models.ForeignKey(Lab, on_delete=models.CASCADE, related_name="memberships")
-    role = models.CharField(max_length=32, choices=UserRole.choices, default=UserRole.RESEARCHER)
+    role = models.CharField(max_length=32, choices=LabMembershipRole.choices, default=LabMembershipRole.RESEARCHER)
     active = models.BooleanField(default=True)
 
     class Meta:
@@ -354,6 +379,8 @@ class InstrumentConfiguration(TimestampedModel):
             instrument = getattr(self, field_name)
             if instrument and instrument.instrument_type not in (expected_type, InstrumentType.LCMS):
                 raise ValidationError({field_name: f"Expected {expected_type.label} or LC-MS instrument."})
+            if instrument and instrument.facility_id != self.facility_id:
+                raise ValidationError({field_name: "Instrument must belong to the selected facility."})
 
     def __str__(self) -> str:
         return self.name
@@ -364,6 +391,13 @@ class Project(TimestampedModel):
     title = models.CharField(max_length=255)
     code = models.CharField(max_length=80)
     pi = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owned_projects")
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="projects_created",
+        blank=True,
+        null=True,
+    )
     status = models.CharField(max_length=32, choices=ProjectStatus.choices, default=ProjectStatus.ACTIVE)
     completed_at = models.DateTimeField(blank=True, null=True)
     description = models.TextField(blank=True)
@@ -377,6 +411,29 @@ class Project(TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.code}: {self.title}"
+
+    def save(self, *args, **kwargs):
+        if self.owner_id is None and self.pi_id is not None:
+            self.owner_id = self.pi_id
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | {"owner"}
+        super().save(*args, **kwargs)
+
+
+class ProjectMembership(TimestampedModel):
+    """A read-only project share for a user outside the project's lab membership."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="memberships")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="project_memberships")
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("user__username",)
+        constraints = (models.UniqueConstraint(fields=("project", "user"), name="uniq_project_user_membership"),)
+
+    def __str__(self) -> str:
+        return f"{self.user} can view {self.project}"
 
 
 class AnalysisPreset(TimestampedModel):
@@ -493,6 +550,7 @@ class ProjectIntakeRequest(TimestampedModel):
                 title=intake.requested_title,
                 code=unique_code,
                 pi=preferred_pi,
+                owner=intake.submitted_by or preferred_pi,
                 status=ProjectStatus.ACTIVE,
                 description=intake.objective,
             )
@@ -876,6 +934,52 @@ class AcquisitionWorklist(TimestampedModel):
         return self.name
 
 
+class HyeTargetProfile(TimestampedModel):
+    """Versioned expected organism composition used to evaluate HYE A/B pairs."""
+
+    name = models.CharField(max_length=128)
+    version = models.CharField(max_length=32)
+    targets = models.JSONField(default=dict)
+    active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        ordering = ("name", "-created_at")
+        constraints = (models.UniqueConstraint(fields=("name", "version"), name="uniq_hye_target_profile_version"),)
+
+    def __str__(self) -> str:
+        return f"{self.name} v{self.version}"
+
+
+class ProjectAssistantThread(TimestampedModel):
+    """A private, persistent assistant conversation scoped to one project."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="assistant_threads")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="project_assistant_threads")
+    title = models.CharField(max_length=255, blank=True)
+    provider = models.CharField(max_length=32)
+    model = models.CharField(max_length=128)
+
+    class Meta:
+        ordering = ("-updated_at", "-id")
+
+    def __str__(self) -> str:
+        return f"{self.project.code}: {self.title or 'Research assistant'}"
+
+
+class ProjectAssistantMessage(TimestampedModel):
+    thread = models.ForeignKey(ProjectAssistantThread, on_delete=models.CASCADE, related_name="messages")
+    role = models.CharField(max_length=16, choices=(("user", "User"), ("assistant", "Assistant")))
+    content = models.TextField()
+    provider = models.CharField(max_length=32, blank=True)
+    model = models.CharField(max_length=128, blank=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+
+    def __str__(self) -> str:
+        return f"{self.role}: {self.content[:80]}"
+
+
 class WorklistEntry(TimestampedModel):
     worklist = models.ForeignKey(AcquisitionWorklist, on_delete=models.CASCADE, related_name="entries")
     run = models.OneToOneField(Run, on_delete=models.PROTECT, related_name="worklist_entry")
@@ -1041,6 +1145,13 @@ class ProcessingJob(TimestampedModel):
     run = models.ForeignKey(Run, on_delete=models.PROTECT, related_name="processing_jobs")
     pipeline = models.ForeignKey(ProcessingPipeline, on_delete=models.PROTECT, related_name="jobs")
     raw_file = models.ForeignKey(RawFile, on_delete=models.PROTECT, related_name="processing_jobs")
+    analysis_batch = models.ForeignKey(
+        "AnalysisBatch",
+        on_delete=models.SET_NULL,
+        related_name="jobs",
+        blank=True,
+        null=True,
+    )
     node = models.ForeignKey(
         ProcessingNode,
         on_delete=models.SET_NULL,
@@ -1085,6 +1196,47 @@ class ProcessingJobArtifact(TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.job_id} {self.artifact_type}"
+
+
+class AnalysisBatch(TimestampedModel):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="analysis_batches")
+    experiment = models.ForeignKey(Experiment, on_delete=models.CASCADE, related_name="analysis_batches")
+    pipeline = models.ForeignKey(ProcessingPipeline, on_delete=models.PROTECT, related_name="analysis_batches")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="analysis_batches")
+    executor = models.CharField(max_length=16, choices=AnalysisExecutor.choices, default=AnalysisExecutor.SLURM)
+    status = models.CharField(max_length=16, choices=AnalysisBatchStatus.choices, default=AnalysisBatchStatus.QUEUED)
+    parameters_snapshot = models.JSONField(default=dict, blank=True)
+    reference_snapshot = models.JSONField(default=dict, blank=True)
+    raw_file_ids = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    error_message = models.TextField(blank=True)
+    finished_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self) -> str:
+        return f"Analysis batch {self.id} · {self.project.code} · {self.experiment.name}"
+
+
+class ReferenceAsset(TimestampedModel):
+    asset_type = models.CharField(max_length=32, choices=ReferenceAssetType.choices)
+    filename = models.CharField(max_length=255)
+    storage_path = models.TextField(unique=True)
+    checksum_sha256 = models.CharField(max_length=64, db_index=True)
+    size_bytes = models.PositiveBigIntegerField()
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="reference_assets")
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="reference_assets", blank=True, null=True)
+    experiment = models.ForeignKey(Experiment, on_delete=models.CASCADE, related_name="reference_assets", blank=True, null=True)
+    scope = models.CharField(max_length=16, choices=(("experiment", "Experiment"), ("project", "Project")), default="experiment")
+    active = models.BooleanField(default=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ("asset_type", "filename", "-created_at")
+
+    def __str__(self) -> str:
+        return f"{self.asset_type}: {self.filename} ({self.checksum_sha256[:12]})"
 
 
 class Protein(TimestampedModel):
@@ -1197,6 +1349,13 @@ class AcquisitionAgent(TimestampedModel):
 
     name = models.CharField(max_length=128, unique=True)
     token_label = models.CharField(max_length=128, unique=True)
+    ms_instrument = models.ForeignKey(
+        Instrument,
+        on_delete=models.PROTECT,
+        related_name="acquisition_agents",
+        blank=True,
+        null=True,
+    )
     source_root = models.TextField(blank=True)
     proposed_source_root = models.TextField(blank=True)
     source_root_status = models.CharField(

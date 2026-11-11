@@ -28,6 +28,7 @@ class MetadataTemplateView(APIView):
             if isinstance(groups, str):
                 groups = [group.strip() for group in groups.split(",")]
             result = generate_metadata_template(
+                request.user.pk,
                 str(request.data.get("name", "")),
                 str(request.data.get("description", "")),
                 groups,
@@ -45,7 +46,7 @@ class WorklistTemplateView(APIView):
         if uploaded_file is None:
             raise ValidationError({"metadata": "Attach the completed metadata workbook."})
         try:
-            result = generate_worklist_template(uploaded_file)
+            result = generate_worklist_template(request.user.pk, uploaded_file)
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ValidationError({"metadata": str(exc)}) from exc
         except Exception as exc:
@@ -61,7 +62,7 @@ class WorklistGenerateView(APIView):
         if uploaded_file is None:
             raise ValidationError({"worklist": "Attach a completed worklist workbook."})
         try:
-            result = generate_worklists(uploaded_file)
+            result = generate_worklists(request.user.pk, uploaded_file)
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ValidationError({"worklist": str(exc)}) from exc
         except Exception as exc:
@@ -74,7 +75,7 @@ class WorklistDownloadView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, job_id: uuid.UUID, filename: str):
-        path = result_path(job_id, filename)
+        path = result_path(request.user.pk, job_id, filename)
         if path is None:
             raise Http404("Generated worklist not found.")
         return FileResponse(path.open("rb"), as_attachment=True, filename=path.name)
