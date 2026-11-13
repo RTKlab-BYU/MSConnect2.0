@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HyeAnalyticsCharts } from "@/features/qc/hye-analytics-charts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fetchAcquisitions,
@@ -248,6 +249,10 @@ export default function QcPage() {
             <Button asChild variant="secondary" size="sm"><Link to="/qc/hye">All HYE projects</Link></Button>
             <span className="text-sm text-muted-foreground">HYE pair summaries and sequence files for the selected project.</span>
           </div>
+          <HyeAnalyticsCharts
+            ratioBoxes={details?.protein_ratio_boxes ?? []}
+            entityCounts={details?.entity_count_series ?? []}
+          />
           {machineSummaries.length ? (
             <section className="grid gap-4">
               {machineSummaries.map((machine) => (

@@ -958,6 +958,8 @@ class QcDetailsSerializer(serializers.Serializer):
     thresholds = serializers.DictField()
     empty_message = serializers.CharField(allow_blank=True)
     pairs = serializers.ListField(child=serializers.DictField(), allow_empty=True)
+    protein_ratio_boxes = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
+    entity_count_series = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     instrument_runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_summaries = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
@@ -1953,6 +1955,37 @@ def _hye_health(score: float | None, pair_complete: bool, trend_deviation: float
     health = round((ratio_component * 0.50) + (completeness_component * 0.25) + (trend_component * 0.25), 1)
     status = "pass" if health >= 85 else "warning" if health >= 70 else "failed"
     return health, status
+
+
+def _hye_percentile(sorted_values: list[float], fraction: float) -> float:
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    position = (len(sorted_values) - 1) * fraction
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return sorted_values[lower]
+    return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * (position - lower)
+
+
+def _hye_boxplot_summary(values: list[float]) -> dict | None:
+    """Summarize log2 protein ratios for the QC page's grouped boxplot."""
+    ordered = sorted(value for value in values if math.isfinite(value))
+    if not ordered:
+        return None
+    q1 = _hye_percentile(ordered, 0.25)
+    median_value = _hye_percentile(ordered, 0.5)
+    q3 = _hye_percentile(ordered, 0.75)
+    iqr = q3 - q1
+    inliers = [value for value in ordered if q1 - (1.5 * iqr) <= value <= q3 + (1.5 * iqr)]
+    return {
+        "n": len(ordered),
+        "lower_whisker": inliers[0],
+        "q1": q1,
+        "median": median_value,
+        "q3": q3,
+        "upper_whisker": inliers[-1],
+    }
 
 
 def _prtc_skyline_pipeline_for_raw_file(raw_file: RawFile) -> ProcessingPipeline | None:
@@ -3621,12 +3654,22 @@ class QcApiMixin:
         quant_job_ids = [job.id for job in complete_jobs.values()]
         quants = ProteinQuant.objects.filter(job_id__in=quant_job_ids).select_related("protein")
         quant_map = {}
+        protein_entities_by_job = {}
         for quant in quants:
             organisms = quant_map.setdefault(quant.job_id, {})
             accessions = organisms.setdefault(quant.protein.organism, {})
             accessions[quant.protein.accession] = quant.value
+            if quant.value > 0:
+                protein_entities_by_job.setdefault(quant.job_id, set()).add(quant.protein_id)
+
+        peptide_entities_by_job = {}
+        for quant in PeptideQuant.objects.filter(job_id__in=quant_job_ids, value__gt=0).select_related("peptide"):
+            # Desktop/HYE counts stripped peptide sequences, so collapse modified/charge variants.
+            peptide_entities_by_job.setdefault(quant.job_id, set()).add(quant.peptide.sequence)
 
         pairs = []
+        protein_ratio_boxes = []
+        entity_count_series = []
         target_profiles = {}
         status_counts = {}
         complete_pair_count = 0
@@ -3755,6 +3798,44 @@ class QcApiMixin:
                 if pair_state != "pass":
                     out_of_spec_pair_count += 1
                 status_counts[pair_state] = status_counts.get(pair_state, 0) + 1
+
+                pair_key = f"{worklist.id}:{label}"
+                pair_graph_label = f"{worklist.name} · {label}"
+                for organism in targets:
+                    a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
+                    b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
+                    ratio_values = [
+                        math.log2(a_values[accession]) - math.log2(b_values[accession])
+                        for accession in set(a_values).intersection(b_values)
+                        if a_values[accession] > 0 and b_values[accession] > 0
+                    ]
+                    box = _hye_boxplot_summary(ratio_values)
+                    if box:
+                        protein_ratio_boxes.append(
+                            {
+                                "pair_key": pair_key,
+                                "pair_label": pair_graph_label,
+                                "organism": organism,
+                                **box,
+                            }
+                        )
+
+                a_proteins = protein_entities_by_job.get(getattr(a_job, "id", None), set())
+                b_proteins = protein_entities_by_job.get(getattr(b_job, "id", None), set())
+                a_peptides = peptide_entities_by_job.get(getattr(a_job, "id", None), set())
+                b_peptides = peptide_entities_by_job.get(getattr(b_job, "id", None), set())
+                entity_count_series.append(
+                    {
+                        "pair_key": pair_key,
+                        "pair_label": pair_graph_label,
+                        "protein_hyea_count": len(a_proteins),
+                        "protein_shared_count": len(a_proteins.intersection(b_proteins)),
+                        "protein_hyeb_count": len(b_proteins),
+                        "peptide_hyea_count": len(a_peptides),
+                        "peptide_shared_count": len(a_peptides.intersection(b_peptides)),
+                        "peptide_hyeb_count": len(b_peptides),
+                    }
+                )
 
                 a_raw_file = raw_files_by_run.get(a_entry.run_id) if a_entry else None
                 b_raw_file = raw_files_by_run.get(b_entry.run_id) if b_entry else None
@@ -3902,6 +3983,8 @@ class QcApiMixin:
                 },
                 "empty_message": "" if pairs else "Seed or acquire HYE A/B QC runs inside a project worklist.",
                 "pairs": pairs,
+                "protein_ratio_boxes": protein_ratio_boxes,
+                "entity_count_series": entity_count_series,
                 "target_profiles": list(target_profiles.values()),
                 "machine_summaries": machine_summaries,
                 "machine_series": machine_series,
