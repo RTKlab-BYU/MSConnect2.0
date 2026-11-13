@@ -1,8 +1,10 @@
 import json
+import subprocess
 import sys
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -28,6 +30,7 @@ from core.models import (
     University,
 )
 from core.processing.adapters import render_adapter_plan
+from core.processing.diann_search import main
 from core.processing.postprocess import skyline_prtc_postprocess
 from core.services.processing_routing import should_queue_spectra_conversion_for_raw_file
 
@@ -132,6 +135,28 @@ class WatcherStabilityTests(SimpleTestCase):
 
 
 class ProcessorAdapterTests(SimpleTestCase):
+    def test_diann_adapter_keeps_individual_reports_out_of_raw_storage(self):
+        with TemporaryDirectory() as temp_dir:
+            results_dir = Path(temp_dir)
+            plan = render_adapter_plan(
+                adapter="diann",
+                parameters={
+                    "executable": "diann",
+                    "report": "report.parquet",
+                    "individual_reports": True,
+                    "options": ["--individual-reports", "--verbose", "1"],
+                },
+                placeholders={
+                    "job_id": "88",
+                    "raw_file_path": "/data/raw/sample.raw",
+                    "results_dir": str(results_dir),
+                    "run_name": "Sample",
+                },
+                results_dir=results_dir,
+            )
+
+        self.assertNotIn("--individual-reports", plan.command)
+        self.assertIn(str((results_dir / "report.parquet").resolve()), plan.command)
     def test_diann_adapter_merges_performance_and_experimental_tags(self):
         with TemporaryDirectory() as temp_dir:
             results_dir = Path(temp_dir)
@@ -458,7 +483,7 @@ class ProcessorAdapterTests(SimpleTestCase):
             self.assertIn(str(fasta), fingerprint_paths)
             self.assertIn(str(library), fingerprint_paths)
 
-    def test_diann_adapter_can_generate_a_speclib_on_first_pass(self):
+    def test_diann_raw_search_defers_library_generation(self):
         with TemporaryDirectory() as temp_dir:
             results_dir = Path(temp_dir)
             plan = render_adapter_plan(
@@ -469,6 +494,7 @@ class ProcessorAdapterTests(SimpleTestCase):
                     "fasta": "/data/shared/reference/human.fasta",
                     "generate_speclib": True,
                     "out_library": "diann-first-pass.speclib",
+                    "input_files": ["/data/shared/reference/human.fasta"],
                 },
                 placeholders={
                     "job_id": "77",
@@ -479,18 +505,14 @@ class ProcessorAdapterTests(SimpleTestCase):
                 results_dir=results_dir,
             )
 
-        self.assertIn("--gen-spec-lib", plan.command)
-        self.assertIn("--predictor", plan.command)
+        self.assertEqual(plan.command[plan.command.index("--f") + 1], "/data/raw/sample.raw")
+        self.assertNotIn("--gen-spec-lib", plan.command)
+        self.assertNotIn("--predictor", plan.command)
         self.assertEqual(plan.command.count("--fasta-search"), 1)
-        self.assertTrue(any(arg.endswith("diann-first-pass.speclib") for arg in plan.command))
-        self.assertTrue(
-            any(
-                artifact["artifact_type"] == "other"
-                and artifact["metadata"]["role"] == "diann_speclib"
-                and artifact["path"].endswith("diann-first-pass.predicted.speclib")
-                for artifact in plan.artifact_files
-            )
-        )
+        self.assertTrue(Path(plan.command[1]).is_absolute())
+        self.assertEqual(Path(plan.command[1]).name, "diann_search.py")
+        self.assertEqual(len(plan.artifact_files), 2)
+        self.assertEqual(plan.artifact_files[0]["artifact_type"], "diann_report")
 
     def test_prepare_job_execution_uses_raw_input_for_diann(self):
         with TemporaryDirectory() as temp_dir:
@@ -522,6 +544,8 @@ class ProcessorAdapterTests(SimpleTestCase):
                 },
                 results_root=results_root,
             )
+
+            self.assertTrue(Path(execution.command[execution.command.index("--temp") + 1]).is_dir())
 
         self.assertEqual(execution.command[2], "/data/raw/sample.raw")
 
@@ -593,6 +617,73 @@ class ProcessorAdapterTests(SimpleTestCase):
         self.assertNotIn("--fasta", execution.command)
         self.assertNotIn("--fasta-search", execution.command)
 
+    def test_prepare_job_execution_uses_batch_library_dependency(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_file = root / "sample.raw"
+            raw_file.write_text("raw", encoding="utf-8")
+            shared_library = root / "results" / "jobs" / "76" / "search-library.predicted.speclib"
+            execution = prepare_job_execution(
+                {
+                    "id": 77,
+                    "metadata": {"diann_library_path": str(shared_library)},
+                    "run": {"name": "Sample Run"},
+                    "raw_file": {"storage_path": str(raw_file)},
+                    "pipeline": {
+                        "parameters": {
+                            "adapter": "diann",
+                            "required_engine": "diann",
+                            "fasta": "/shared/human.fasta",
+                            "generate_speclib": True,
+                            "fasta_search": True,
+                            "out_library": "search-library.predicted.speclib",
+                        }
+                    },
+                },
+                results_root=root / "results",
+            )
+
+        self.assertIn("--lib", execution.command)
+        self.assertIn(str(shared_library), execution.command)
+        self.assertNotIn("--fasta-search", execution.command)
+        self.assertNotIn("--gen-spec-lib", execution.command)
+        self.assertNotIn(str(shared_library.parent / "search-library.predicted.speclib"), [item["path"] for item in execution.artifact_files])
+
+
+class ProcessorAgentFailureTests(SimpleTestCase):
+    def test_preparation_failure_reports_the_active_lease_token(self):
+        job = {"id": 88, "lease_token": "active-lease", "metadata": {}}
+        captured = {}
+
+        class FakeClient:
+            def heartbeat(self, **_kwargs):
+                return {}
+
+            def claim_next_job(self, *, node_name):
+                return job
+
+            def fail_job(self, job_id, payload):
+                captured["job_id"] = job_id
+                captured["payload"] = dict(payload)
+
+        client = FakeClient()
+        with (
+            override_settings(
+                MSCONNECT_AGENT_TOKEN="processor-token",
+                MSCONNECT_AGENT_NAME="processor-test",
+                RESULTS_ROOT="/tmp/msconnect-agent-test-results",
+            ),
+            patch("core.management.commands.run_processor_agent.Command._resolve_client", return_value=client),
+            patch(
+                "core.management.commands.run_processor_agent.prepare_job_execution",
+                side_effect=ValueError("prepare failed"),
+            ),
+        ):
+            call_command("run_processor_agent", "--once", engine="diann", stdout=StringIO(), stderr=StringIO())
+
+        self.assertEqual(captured["job_id"], 88)
+        self.assertEqual(captured["payload"]["lease_token"], "active-lease")
+
     def test_processor_registry_cli_registers_image_and_external_engine_profiles(self):
         with TemporaryDirectory() as temp_dir:
             shared_root = Path(temp_dir) / "shared"
@@ -635,3 +726,30 @@ class ProcessorAdapterTests(SimpleTestCase):
                 "registry.example.org/msconnect/processor-diann:2.1.0",
             )
             self.assertEqual(registry["engines"]["proteome-discoverer"]["3.1"]["install_type"], "external")
+
+
+class DiannSearchStageTests(SimpleTestCase):
+    def test_invalid_raw_input_is_a_failure_even_with_zero_exit_status(self):
+        self.assertIn("fatal input error", _detect_engine_failure({"adapter": "diann"}, "WARNING: skipping reference.fasta - invalid raw MS data format"))
+
+    def test_prediction_and_search_are_separate_and_stop_on_failure(self):
+        with TemporaryDirectory() as tmp_dir:
+            report = Path(tmp_dir) / 'report.parquet'
+            library = Path(tmp_dir) / 'search-library.predicted.speclib'
+            command = ['diann', '--f', '/input.mzML', '--fasta', '/human.fasta',
+                       '--out', str(report), '--fasta-search', '--matrices', '--threads', '1']
+            def run(args, **kwargs):
+                if '--predictor' in args:
+                    library.write_bytes(b'library')
+            with patch('core.processing.diann_search.subprocess.run', side_effect=run) as mocked:
+                main(command)
+            prediction, search = [call.args[0] for call in mocked.call_args_list]
+            self.assertNotIn('--f', prediction)
+            self.assertIn('--predictor', prediction)
+            self.assertIn('--f', search)
+            self.assertNotIn('--fasta-search', search)
+            self.assertIn(str(library), search)
+            with patch('core.processing.diann_search.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'diann')) as mocked:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    main(command)
+                self.assertEqual(mocked.call_count, 1)
