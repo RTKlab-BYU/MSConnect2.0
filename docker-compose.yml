@@ -16,6 +16,11 @@ services:
       MSCONNECT_BACKUP_ROOTS: ${MSCONNECT_BACKUP_ROOTS:-/data/backup}
       PROCESSOR_SHARED_STORAGE_ROOT: ${PROCESSOR_SHARED_STORAGE_ROOT:-/data/shared}
       MSCONNECT_PRTC_SKYLINE_PIPELINE_ID: ${MSCONNECT_PRTC_SKYLINE_PIPELINE_ID:-}
+      HYE_BASE_DIR: ${HYE_BASE_DIR:-/data/hye}
+      HYE_INPUT_DIR: ${HYE_INPUT_DIR:-/data/hye/input2}
+      HYE_OUTPUT_DIR: ${HYE_OUTPUT_DIR:-/data/hye/HYE/protein_analysis_results}
+      HYE_DB_PATH: ${HYE_DB_PATH:-}
+      HYE_TARGET_CONCENTRATIONS: ${HYE_TARGET_CONCENTRATIONS:-5ng,250pg,10ng}
     volumes:
       - ${MSCONNECT_DATA_HOST_PATH:-./data}:/app/data
       - ${MSCONNECT_MEDIA_HOST_PATH:-./media}:/app/media
@@ -26,6 +31,7 @@ services:
       - ${PROCESSOR_SHARED_HOST_PATH:-./shared}:/data/shared
       - ${ARCHIVE_HOST_PATH:-./archives}:/data/archive
       - ${BACKUP_HOST_PATH:-./backups}:/data/backup
+      - ${HYE_HOST_PATH:-./hye-data}:/data/hye
     ports:
       - "${MSCONNECT_WEB_PORT:-8000}:8000"
     expose:

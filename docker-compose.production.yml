@@ -35,6 +35,13 @@ services:
       MSCONNECT_BOOTSTRAP_SUPERUSER_EMAIL: ${MSCONNECT_BOOTSTRAP_SUPERUSER_EMAIL:-}
       MSCONNECT_BOOTSTRAP_SUPERUSER_PASSWORD: ${MSCONNECT_BOOTSTRAP_SUPERUSER_PASSWORD:-}
       MSCONNECT_PUBLIC_SIGNUP_ENABLED: "0"
+      HYE_BASE_DIR: ${HYE_BASE_DIR:-/data/hye}
+      HYE_INPUT_DIR: ${HYE_INPUT_DIR:-/data/hye/input2}
+      HYE_OUTPUT_DIR: ${HYE_OUTPUT_DIR:-/data/hye/HYE/protein_analysis_results}
+      HYE_DB_PATH: ${HYE_DB_PATH:-}
+      HYE_TARGET_CONCENTRATIONS: ${HYE_TARGET_CONCENTRATIONS:-5ng,250pg,10ng}
+    volumes:
+      - ${HYE_HOST_PATH:-./hye-data}:/data/hye
     depends_on:
       postgres:
         condition: service_healthy

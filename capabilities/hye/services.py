@@ -14,6 +14,9 @@ def database_path() -> Path | None:
     configured = os.environ.get("HYE_DB_PATH")
     if configured:
         return Path(configured).expanduser()
+    output_dir = os.environ.get("HYE_OUTPUT_DIR")
+    if output_dir:
+        return Path(output_dir).expanduser() / "protein_analysis.db"
     base_dir = os.environ.get("HYE_BASE_DIR")
     if base_dir:
         return Path(base_dir).expanduser() / "HYE" / "protein_analysis_results" / "protein_analysis.db"
