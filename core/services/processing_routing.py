@@ -14,7 +14,9 @@ def should_queue_spectra_conversion_for_raw_file(raw_file: RawFile, *, processin
     if processing_job:
         required_engine = _required_engine_for_job(processing_job)
         if required_engine in {"diann", "dia-nn"}:
-            return bool((processing_job.pipeline.parameters or {}).get("requires_mzml_input"))
+            # DIA-NN 2.7 consumes Thermo RAW and Bruker .d inputs directly.
+            # Do not put an msconvert job between acquisition and analysis.
+            return False
         if required_engine and required_engine != "processor":
             return False
     return not raw_file.derivatives.filter(
@@ -32,21 +34,39 @@ def is_spectra_conversion_job(job: ProcessingJob) -> bool:
 
 
 def job_dependencies_satisfied(job: ProcessingJob) -> bool:
-    """Require a converted derivative before a non-conversion job can run."""
+    """Honor explicit job dependencies and keep native DIA-NN jobs runnable."""
     dependency_ids = (getattr(job, "metadata", None) or {}).get("depends_on_job_ids") or []
     if dependency_ids:
-        dependency_statuses = dict(
-            ProcessingJob.objects.filter(id__in=dependency_ids).values_list("id", "status")
-        )
+        dependencies = list(ProcessingJob.objects.filter(id__in=dependency_ids).select_related("pipeline"))
+        if _required_engine_for_job(job) in {"diann", "dia-nn"}:
+            conversion_dependency_ids = {
+                dependency.pk for dependency in dependencies if is_spectra_conversion_job(dependency)
+            }
+            dependency_ids = [dependency_id for dependency_id in dependency_ids if dependency_id not in conversion_dependency_ids]
+            dependencies = [dependency for dependency in dependencies if dependency.pk not in conversion_dependency_ids]
+        dependency_statuses = {dependency.id: dependency.status for dependency in dependencies}
         if len(dependency_statuses) != len(set(dependency_ids)):
             return False
         if any(status != "complete" for status in dependency_statuses.values()):
             return False
     if is_spectra_conversion_job(job):
+        raw_file = getattr(job, "raw_file", None)
+        if raw_file and any(
+            _required_engine_for_job(candidate) in {"diann", "dia-nn"}
+            for candidate in raw_file.processing_jobs.all()
+            if candidate.pk != job.pk
+        ):
+            # A conversion left queued from the former DIA-NN workflow is
+            # obsolete once a direct-input DIA-NN job exists for this file.
+            return False
         return True
     raw_file = getattr(job, "raw_file", None)
     if not raw_file:
         return False
+    if _required_engine_for_job(job) in {"diann", "dia-nn"}:
+        # Old watcher records can have a stale queued conversion job. Native
+        # DIA-NN input must not wait for that unrelated intermediate job.
+        return True
     raw_path = str(getattr(raw_file, "storage_path", "") or "").lower()
     if raw_path.endswith((".mzml", ".mzmlb", ".d")):
         return True

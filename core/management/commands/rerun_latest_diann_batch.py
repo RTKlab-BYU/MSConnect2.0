@@ -4,7 +4,7 @@ from core.services.batch_rerun import rerun_latest_diann_batch
 
 
 class Command(BaseCommand):
-    help = "Backfill mzML conversion jobs and rerun the latest failed DIA-NN worklist batch."
+    help = "Rerun failed DIA-NN jobs from the latest worklist batch using native raw inputs."
 
     def add_arguments(self, parser):
         parser.add_argument("--worklist-id", type=int, help="Target a specific acquisition worklist.")
@@ -24,7 +24,7 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"worklist={result['worklist_id']} converted={result['converted']} rerun={result['rerun']} "
+                f"worklist={result['worklist_id']} rerun={result['rerun']} "
                 f"skipped={result['skipped']} pipeline={result['pipeline_id']}"
             )
         )

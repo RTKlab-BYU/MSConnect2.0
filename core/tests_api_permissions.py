@@ -623,6 +623,43 @@ class ApiPermissionTests(TestCase):
         self.assertEqual(diann_job.metadata["purpose"], "diann_rerun")
         self.assertFalse(ProcessingJob.objects.filter(run=run, raw_file=raw_file, pipeline__name="ProteoWizard msconvert").exists())
 
+    def test_processing_dashboard_hides_spectra_conversion_jobs(self):
+        self.client.force_authenticate(user=self.researcher)
+        experiment = Experiment.objects.create(project=self.project_a, name="Dashboard conversion filter", created_by=self.pi_user)
+        sample = Sample.objects.create(experiment=experiment, name="Sample")
+        run = Run.objects.create(sample=sample, run_name="Run 1")
+        raw_file = RawFile.objects.create(
+            run=run,
+            source_path="/incoming/sample.raw",
+            storage_path="/data/raw/sample.raw",
+            filename="sample.raw",
+            checksum_sha256="8" * 64,
+            size_bytes=100,
+            status="imported",
+        )
+        diann = ProcessingPipeline.objects.create(name="DIA-NN", version="2.7", parameters={"adapter": "diann"})
+        msconvert = ProcessingPipeline.objects.create(
+            name="ProteoWizard msconvert", version="test", parameters={"adapter": "msconvert"}
+        )
+        diann_job = ProcessingJob.objects.create(run=run, raw_file=raw_file, pipeline=diann, status=ProcessingStatus.QUEUED)
+        ProcessingJob.objects.create(
+            run=run,
+            raw_file=raw_file,
+            pipeline=msconvert,
+            status=ProcessingStatus.QUEUED,
+            metadata={"purpose": "spectra_conversion"},
+        )
+
+        response = self.client.get("/api/processing-jobs/", {"project": self.project_a.id})
+        overview_response = self.client.get("/api/processing-jobs/overview/", {"project": self.project_a.id})
+
+        self.assertEqual(response.status_code, 200)
+        jobs = response.data.get("results", response.data) if isinstance(response.data, dict) else response.data
+        self.assertEqual([job["id"] for job in jobs], [diann_job.id])
+        self.assertEqual(overview_response.status_code, 200)
+        self.assertEqual(overview_response.data["total"], 1)
+        self.assertEqual(overview_response.data["active"], 1)
+
     def test_quick_start_creates_project_and_default_experiment(self):
         self.client.force_authenticate(user=self.researcher)
 

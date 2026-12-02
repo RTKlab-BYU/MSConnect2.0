@@ -31,8 +31,6 @@ def rerun_latest_diann_batch(*, project_code: str | None = None, worklist_id: in
     rerun = 0
     skipped = 0
     rerun_jobs = []
-    conversion_dependencies = {}
-    queue_conversion = _worklist_requires_conversion(worklist)
     with transaction.atomic():
         for entry in worklist.entries.select_related("run").prefetch_related("run__raw_files", "run__processing_jobs"):
             raw_file = entry.run.raw_files.order_by("-imported_at", "filename").first()
@@ -50,13 +48,6 @@ def rerun_latest_diann_batch(*, project_code: str | None = None, worklist_id: in
                 skipped += 1
                 continue
 
-            if queue_conversion:
-                conversion_pipeline = _msconvert_pipeline()
-                conversion_job = _queue_or_reset_conversion_job(raw_file, conversion_pipeline)
-                if conversion_job:
-                    converted += 1
-                    conversion_dependencies[entry.run.id] = conversion_job.id
-
             job = _queue_or_reset_diann_job(entry.run, raw_file, diann_pipeline, existing_job=job)
             rerun += 1 if job else 0
             if job:
@@ -66,7 +57,6 @@ def rerun_latest_diann_batch(*, project_code: str | None = None, worklist_id: in
             worklist=worklist,
             pipeline=diann_pipeline,
             jobs=rerun_jobs,
-            conversion_dependencies=conversion_dependencies,
         )
 
     return {
@@ -79,7 +69,7 @@ def rerun_latest_diann_batch(*, project_code: str | None = None, worklist_id: in
     }
 
 
-def _configure_shared_diann_library(*, worklist, pipeline, jobs, conversion_dependencies) -> None:
+def _configure_shared_diann_library(*, worklist, pipeline, jobs) -> None:
     """Build a predicted library once, then gate remaining jobs on that output."""
     parameters = pipeline.parameters or {}
     if not jobs or not parameters.get("generate_speclib") or parameters.get("library"):
@@ -109,9 +99,6 @@ def _configure_shared_diann_library(*, worklist, pipeline, jobs, conversion_depe
             for value in (metadata.get("depends_on_job_ids") or [])
             if str(value).isdigit()
         ]
-        conversion_job_id = conversion_dependencies.get(job.run_id)
-        if conversion_job_id:
-            dependencies.append(conversion_job_id)
         metadata.pop("diann_library_path", None)
         metadata.pop("diann_library_builder", None)
         if builder and job.pk == builder.pk:
@@ -132,77 +119,6 @@ def _resolve_worklist(*, worklist_id: int | None, project_code: str | None):
     if project_code:
         return queryset.filter(experiment__project__code=project_code).first()
     return queryset.first()
-
-
-def _worklist_requires_conversion(worklist: AcquisitionWorklist) -> bool:
-    metadata = worklist.metadata or {}
-    required_engine = str(metadata.get("required_engine") or "").strip().lower()
-    return required_engine in {"diann", "dia-nn"}
-
-
-def _msconvert_pipeline() -> ProcessingPipeline:
-    pipeline, _created = ProcessingPipeline.objects.update_or_create(
-        name="ProteoWizard msconvert",
-        version=settings.MSCONNECT_PWIZ_VERSION,
-        defaults={
-            "container_image": "proteowizard/pwiz-skyline-i-agree-to-the-vendor-licenses:site-managed",
-            "parameters": {
-                "adapter": "msconvert",
-                "executable": settings.MSCONNECT_MSCONVERT_EXECUTABLE,
-                "output_format": settings.MSCONNECT_MSCONVERT_OUTPUT_FORMAT,
-                "filters": ["peakPicking true 1-"],
-            },
-        },
-    )
-    return pipeline
-
-
-def _queue_or_reset_conversion_job(raw_file: RawFile, pipeline: ProcessingPipeline):
-    defaults = {
-        "status": ProcessingStatus.QUEUED,
-        "metadata": {
-            "queued_by": "rerun_latest_diann_batch",
-            "purpose": "spectra_conversion",
-            "backfill": True,
-        },
-    }
-    job, created = ProcessingJob.objects.get_or_create(
-        run_id=raw_file.run_id,
-        raw_file=raw_file,
-        pipeline=pipeline,
-        defaults=defaults,
-    )
-    if created:
-        return job
-    if job.status in {ProcessingStatus.FAILED, ProcessingStatus.RETRYING, ProcessingStatus.COMPLETE}:
-        job.status = ProcessingStatus.QUEUED
-        job.node = None
-        job.started_at = None
-        job.finished_at = None
-        job.error_message = ""
-        job.log_path = ""
-        job.stats = {}
-        job.metadata = {
-            **(job.metadata or {}),
-            "queued_by": "rerun_latest_diann_batch",
-            "purpose": "spectra_conversion",
-            "backfill": True,
-            "requeued_at": timezone.now().isoformat(),
-        }
-        job.save(
-            update_fields=[
-                "status",
-                "node",
-                "started_at",
-                "finished_at",
-                "error_message",
-                "log_path",
-                "stats",
-                "metadata",
-                "updated_at",
-            ]
-        )
-    return job
 
 
 def _queue_or_reset_diann_job(
