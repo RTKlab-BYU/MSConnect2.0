@@ -275,16 +275,9 @@ def _select_input_path(*, raw_file: dict, parameters: dict) -> str:
     if not raw_path:
         return ""
 
-    adapter = str(parameters.get("adapter") or "").strip().lower()
-    if adapter in {"diann", "dia-nn"} and parameters.get("requires_mzml_input"):
-        for derivative in raw_file.get("derivatives") or []:
-            derivative_type = str(derivative.get("derivative_type") or "").lower()
-            derivative_status = str(derivative.get("status") or "").lower()
-            path = str(derivative.get("path") or "").strip()
-            if derivative_type in {"mzml", "mzmlb"} and derivative_status == "ready" and path:
-                return path
-        return raw_path
-
+    # Keep the uploaded acquisition as DIA-NN's input. DIA-NN 2.7 supports
+    # Thermo RAW and Bruker .d directly, so an optional derivative must not
+    # silently change the pipeline into a conversion-first workflow.
     return raw_path
 
 

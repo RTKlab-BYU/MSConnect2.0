@@ -44,7 +44,7 @@ export function ChromatogramPanel({ rawFile }: { rawFile: RawFile | undefined })
         <UPlotChromatogram trace={trace} />
       ) : (
         <div className="flex min-h-[320px] items-center justify-center text-sm text-muted-foreground">
-          No indexed chromatogram is available yet. The watcher and processor will populate it after conversion.
+          No indexed chromatogram is available yet. The watcher and processor will populate it after the raw file is processed.
         </div>
       )}
     </PlotFrame>

@@ -291,7 +291,36 @@ class Command(BaseCommand):
 
     @staticmethod
     def _heartbeat(client, agent_name, candidates, config, root, *, uploads_completed=0, latest_candidate=None, latest_route=None, latest_activity="idle"):
-        validation = {"ok": root.exists() and root.is_dir(), "path": str(root), "config_version": config.get("config_version"), "checked_at": time.time()}
+        if root is not None:
+            validation = {
+                "ok": _directory_is_readable(root),
+                "path": str(root),
+                "config_version": config.get("config_version"),
+                "checked_at": time.time(),
+            }
+        else:
+            route_checks = []
+            active_routes = [route for route in config.get("routes", []) if route.get("status") != "paused"]
+            for route in active_routes:
+                source_path = route.get("source_path")
+                route_check = {
+                    "route_id": route.get("id"),
+                    "route_name": route.get("name"),
+                    "path": str(source_path or ""),
+                    "ok": bool(source_path) and _directory_is_readable(Path(source_path)),
+                }
+                if not source_path:
+                    route_check["error"] = "worklist acquisition output folder is not configured"
+                elif not route_check["ok"]:
+                    route_check["error"] = "folder does not exist or is not readable"
+                route_checks.append(route_check)
+            validation = {
+                "ok": bool(route_checks) and all(route["ok"] for route in route_checks),
+                "path": None,
+                "routes": route_checks,
+                "config_version": config.get("config_version"),
+                "checked_at": time.time(),
+            }
         try:
             client.report_config_validation(validation)
             client.heartbeat(
@@ -310,8 +339,19 @@ class Command(BaseCommand):
                     "config_version": config.get("config_version"),
                     "source_root_validation": validation,
                 },
-                settings={"source_root": str(root), "spool_root": settings.MSCONNECT_SPOOL_ROOT},
+                settings={"source_root": str(root) if root is not None else None, "spool_root": settings.MSCONNECT_SPOOL_ROOT},
                 release_version=settings.MSCONNECT_RELEASE_VERSION,
             )
         finally:
             write_heartbeat_marker(agent_name=agent_name, role="watcher", status="idle", node_type="watcher")
+
+
+def _directory_is_readable(path: Path) -> bool:
+    try:
+        path = Path(path)
+        if not path.is_dir():
+            return False
+        next(path.iterdir(), None)
+        return True
+    except OSError:
+        return False

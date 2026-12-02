@@ -6246,7 +6246,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             "diann_version": str(data.get("diann_version") or "2.7.0"),
             "required_engine": "diann",
             "required_engine_version": str(data.get("diann_version") or "2.7.0"),
-            "requires_mzml_input": True,
+            "requires_mzml_input": False,
             "executable": "diann",
             "version_command": ["diann"],
             "report": str(effective_settings.get("report") or "diann-first-pass.parquet"),
@@ -8140,7 +8140,11 @@ class ProcessingJobViewSet(AuthenticatedModelViewSet):
     ordering_fields = ("status", "started_at", "finished_at", "created_at", "updated_at")
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        conversion_job_ids = ProcessingJob.objects.filter(metadata__purpose="spectra_conversion").values_list("id", flat=True)
+        conversion_pipeline_ids = ProcessingPipeline.objects.filter(
+            Q(parameters__adapter="msconvert") | Q(parameters__adapter="proteowizard")
+        ).values_list("id", flat=True)
+        queryset = super().get_queryset().exclude(pk__in=conversion_job_ids).exclude(pipeline_id__in=conversion_pipeline_ids)
         project_filter = self.request.query_params.get("project")
         if project_filter:
             queryset = queryset.filter(run__sample__experiment__project_id=project_filter)

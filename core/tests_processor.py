@@ -33,7 +33,7 @@ from core.processing.adapters import render_adapter_plan
 from core.processing.diann_search import main
 from core.processing.postprocess import skyline_prtc_postprocess
 from core.services.organism_references import normalize_organisms
-from core.services.processing_routing import should_queue_spectra_conversion_for_raw_file
+from core.services.processing_routing import job_dependencies_satisfied, should_queue_spectra_conversion_for_raw_file
 
 
 class ProcessingRoutingTests(TestCase):
@@ -82,10 +82,39 @@ class ProcessingRoutingTests(TestCase):
 
     def test_skips_diann_jobs(self):
         raw_file = self._build_raw_file(filename="sample.raw")
-        pipeline = ProcessingPipeline.objects.create(name="DIA-NN", version="1.0", parameters={"adapter": "diann"})
+        pipeline = ProcessingPipeline.objects.create(
+            name="DIA-NN", version="2.7", parameters={"adapter": "diann", "requires_mzml_input": True}
+        )
         job = ProcessingJob.objects.create(run=raw_file.run, raw_file=raw_file, pipeline=pipeline, status=ProcessingStatus.QUEUED)
 
         self.assertFalse(should_queue_spectra_conversion_for_raw_file(raw_file, processing_job=job))
+
+    def test_native_diann_job_does_not_wait_for_stale_conversion_job(self):
+        raw_file = self._build_raw_file(filename="sample.raw")
+        diann_pipeline = ProcessingPipeline.objects.create(
+            name="DIA-NN", version="2.7", parameters={"adapter": "diann", "requires_mzml_input": False}
+        )
+        conversion_pipeline = ProcessingPipeline.objects.create(
+            name="ProteoWizard msconvert", version="test", parameters={"adapter": "msconvert"}
+        )
+        job = ProcessingJob.objects.create(
+            run=raw_file.run,
+            raw_file=raw_file,
+            pipeline=diann_pipeline,
+            status=ProcessingStatus.QUEUED,
+        )
+        conversion_job = ProcessingJob.objects.create(
+            run=raw_file.run,
+            raw_file=raw_file,
+            pipeline=conversion_pipeline,
+            status=ProcessingStatus.QUEUED,
+            metadata={"purpose": "spectra_conversion"},
+        )
+        job.metadata = {"depends_on_job_ids": [conversion_job.id]}
+        job.save(update_fields=["metadata"])
+
+        self.assertTrue(job_dependencies_satisfied(job))
+        self.assertFalse(job_dependencies_satisfied(conversion_job))
 
     def test_skips_when_ready_derivative_exists(self):
         raw_file = self._build_raw_file(filename="sample.raw")

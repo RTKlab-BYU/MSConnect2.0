@@ -12,13 +12,11 @@ from core.models import (
     AnalysisBatch,
     AnalysisBatchStatus,
     AnalysisExecutor,
-    DerivativeStatus,
     Experiment,
     ProcessingJob,
     ProcessingPipeline,
     ProcessingStatus,
     RawFile,
-    RawFileDerivativeType,
     RawFileStatus,
     Run,
     RunFileRole,
@@ -72,10 +70,7 @@ def queue_project_analysis_batches(
             )
             sample_jobs = []
             for run, raw_file in inputs:
-                conversion_job = _ensure_thermo_conversion_job(raw_file)
                 job_metadata = _job_metadata(batch, parameters, job_kind="sample")
-                if conversion_job:
-                    job_metadata["depends_on_job_ids"] = [conversion_job.id]
                 sample_jobs.append(
                     ProcessingJob.objects.create(
                         run=run,
@@ -356,65 +351,7 @@ def _configure_batch_speclib(*, sample_jobs, rollup_job, parameters):
 
 
 def _diann_input_path(raw_file: RawFile) -> str:
-    derivative = (
-        raw_file.derivatives.filter(
-            derivative_type__in=(RawFileDerivativeType.MZML, RawFileDerivativeType.MZMLB),
-            status=DerivativeStatus.READY,
-        )
-        .order_by("-updated_at", "-id")
-        .first()
-    )
-    return derivative.path if derivative else raw_file.storage_path
-
-
-def _ensure_thermo_conversion_job(raw_file: RawFile) -> ProcessingJob | None:
-    if not str(raw_file.storage_path or "").lower().endswith(".raw"):
-        return None
-    if raw_file.derivatives.filter(
-        derivative_type__in=(RawFileDerivativeType.MZML, RawFileDerivativeType.MZMLB),
-        status=DerivativeStatus.READY,
-    ).exists():
-        return None
-    if not settings.MSCONNECT_AUTO_QUEUE_SPECTRA_CONVERSION:
-        raise ValueError(
-            f"Thermo RAW file {raw_file.filename!r} needs an mzML conversion before Linux DIA-NN can process it."
-        )
-    pipeline, _created = ProcessingPipeline.objects.update_or_create(
-        name="ProteoWizard msconvert",
-        version=settings.MSCONNECT_PWIZ_VERSION,
-        defaults={
-            "container_image": "proteowizard/pwiz-skyline-i-agree-to-the-vendor-licenses:site-managed",
-            "parameters": {
-                "adapter": "msconvert",
-                "executable": settings.MSCONNECT_MSCONVERT_EXECUTABLE,
-                "output_format": settings.MSCONNECT_MSCONVERT_OUTPUT_FORMAT,
-                "filters": ["peakPicking true 1-"],
-            },
-        },
-    )
-    job, _created = ProcessingJob.objects.get_or_create(
-        run_id=raw_file.run_id,
-        raw_file=raw_file,
-        pipeline=pipeline,
-        defaults={
-            "status": ProcessingStatus.QUEUED,
-            "metadata": {"queued_by": "analysis_batch", "purpose": "spectra_conversion"},
-        },
-    )
-    if job.status == ProcessingStatus.FAILED:
-        job.status = ProcessingStatus.QUEUED
-        job.node = None
-        job.attempt_count = 0
-        job.finished_at = None
-        job.error_message = ""
-        job.lease_token = ""
-        job.lease_expires_at = None
-        job.save(
-            update_fields=[
-                "status", "node", "attempt_count", "finished_at", "error_message", "lease_token", "lease_expires_at", "updated_at"
-            ]
-        )
-    return job
+    return raw_file.storage_path
 
 
 def _job_metadata(batch: AnalysisBatch, parameters: dict, *, job_kind: str) -> dict:

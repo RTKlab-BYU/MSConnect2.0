@@ -508,7 +508,7 @@ class OperationalSmokeCommandTests(TestCase):
                 ProcessingPipeline.objects.get(name="Filename matching DIA-NN", version="site-managed").id,
             )
 
-    def test_rerun_latest_diann_batch_requeues_failed_jobs_and_backfills_conversion(self):
+    def test_rerun_latest_diann_batch_requeues_failed_jobs_without_conversion(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             with override_settings(INCOMING_RAW_ROOT=str(root / "incoming")):
@@ -553,20 +553,13 @@ class OperationalSmokeCommandTests(TestCase):
             call_command("rerun_latest_diann_batch", project_code="BATCH-UNIT")
 
             failed_job.refresh_from_db()
-            conversion_job = ProcessingJob.objects.get(
-                run=run,
-                raw_file=raw_file,
-                pipeline__name="ProteoWizard msconvert",
-            )
 
             self.assertEqual(failed_job.status, ProcessingStatus.QUEUED)
             self.assertIsNone(failed_job.node_id)
             self.assertEqual(failed_job.error_message, "")
             self.assertEqual(failed_job.started_at, None)
             self.assertEqual(failed_job.finished_at, None)
-            self.assertEqual(conversion_job.status, ProcessingStatus.QUEUED)
-            self.assertEqual(conversion_job.metadata["purpose"], "spectra_conversion")
-            self.assertEqual(conversion_job.metadata["backfill"], True)
+            self.assertFalse(ProcessingJob.objects.filter(run=run, raw_file=raw_file, pipeline__name="ProteoWizard msconvert").exists())
 
     def test_rerun_latest_diann_batch_builds_one_library_and_gates_search_jobs(self):
         with TemporaryDirectory() as temp_dir:
