@@ -2757,6 +2757,7 @@ class AgentConfigView(AgentApiView):
             "proposed_source_root": agent.proposed_source_root,
             "source_root_status": agent.source_root_status,
             "routes": route_payloads,
+            "allowed_acquisition_extensions": _allowed_acquisition_extensions(),
         })
 
     def post(self, request):
@@ -4510,10 +4511,35 @@ class DeploymentSettingsView(APIView):
         if not is_admin(request.user):
             raise PermissionDenied("Only admins can edit deployment settings.")
         deployment_setting = _deployment_setting()
-        serializer = DeploymentSettingsSerializer(deployment_setting, data=request.data, partial=True)
+        payload = request.data.copy()
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict) and "allowed_acquisition_extensions" in metadata:
+            extensions = metadata["allowed_acquisition_extensions"]
+            if not isinstance(extensions, list):
+                raise ValidationError({"allowed_acquisition_extensions": "Provide a list of extensions."})
+            normalized = []
+            for value in extensions:
+                item = str(value).strip().lower()
+                if item and not item.startswith("."):
+                    item = f".{item}"
+                if not item or len(item) > 20 or not item[1:].isalnum():
+                    raise ValidationError({"allowed_acquisition_extensions": f"Invalid extension: {value}"})
+                if item not in normalized:
+                    normalized.append(item)
+            metadata["allowed_acquisition_extensions"] = normalized
+        serializer = DeploymentSettingsSerializer(deployment_setting, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)
+
+
+DEFAULT_ACQUISITION_EXTENSIONS = [".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d"]
+
+
+def _allowed_acquisition_extensions():
+    metadata = _deployment_setting().metadata or {}
+    configured = metadata.get("allowed_acquisition_extensions")
+    return configured if isinstance(configured, list) and configured else DEFAULT_ACQUISITION_EXTENSIONS
 
 
 class DeploymentReleaseAuditView(APIView):
@@ -7014,6 +7040,11 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
         ).name
         incoming_metadata = _ensure_dict(request.data.get("metadata"), field_name="metadata")
         watcher_label = getattr(request.user, "token_label", "") if getattr(request.user, "agent_role", None) == "watcher" else ""
+        if watcher_label:
+            allowed = {str(ext).lower() for ext in _allowed_acquisition_extensions()}
+            extension = Path(filename).suffix.lower()
+            if extension not in allowed:
+                raise ValidationError({"filename": "This acquisition extension is not enabled by the site administrator."})
         run_id = request.data.get("run") or None
         staged_route = None
         if watcher_label and incoming_metadata.get("importer") == "staged_upload_agent":

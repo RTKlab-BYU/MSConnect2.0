@@ -96,7 +96,8 @@ class Command(BaseCommand):
                         for item in route.get("expected_files", [])
                         if item.get("expected_filename")
                     }
-                    for path in self._discover(source_base):
+                    allowed_extensions = tuple(config.get("allowed_acquisition_extensions") or (".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d"))
+                    for path in self._discover(source_base, allowed_extensions=allowed_extensions):
                         expected = expected_files.get(path.name.casefold())
                         if route["mode"] == "worklist" and not expected:
                             continue
@@ -168,11 +169,11 @@ class Command(BaseCommand):
         return Path(base).joinpath(*candidate.parts)
 
     @staticmethod
-    def _discover(source):
+    def _discover(source, allowed_extensions=(".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d")):
+        suffixes = {str(suffix).lower() if str(suffix).startswith(".") else f".{str(suffix).lower()}" for suffix in allowed_extensions}
         if source.is_file() or source.suffix.lower() == ".d":
-            return [source]
-        suffixes = {".raw", ".mzml", ".mzxml", ".wiff", ".scan"}
-        return [p for p in sorted(source.rglob("*")) if (p.is_file() and p.suffix.lower() in suffixes) or (p.is_dir() and p.suffix.lower() == ".d")]
+            return [source] if source.suffix.lower() in suffixes else []
+        return [p for p in sorted(source.rglob("*")) if (p.is_file() and p.suffix.lower() in suffixes) or (p.is_dir() and p.suffix.lower() == ".d" and ".d" in suffixes)]
 
     @staticmethod
     def _stage(source, spool_base, rel, fingerprint):

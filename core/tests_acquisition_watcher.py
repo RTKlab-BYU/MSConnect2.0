@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from core.management.commands.run_direct_upload_agent import Command as DirectUploadCommand
 from core.management.commands.run_staged_upload_agent import Command, State
 from core.management.commands.run_watcher_agent import _acquisition_fingerprint
 from core.models import (
@@ -119,6 +120,7 @@ class AcquisitionWatcherRoutingTests(TestCase):
             "file_role": "sample",
             "worklist_entry_id": self.worklist_a.entries.get().id,
         }])
+        self.assertEqual(response_a.data["allowed_acquisition_extensions"], [".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d"])
 
     def test_watcher_upload_must_belong_to_its_route_and_worklist(self):
         client_a = self._agent_client("token-ms01")
@@ -198,6 +200,19 @@ class AcquisitionWatcherRoutingTests(TestCase):
 
 
 class AcquisitionWatcherSpoolTests(TestCase):
+    def test_discovery_enforces_configured_extensions_and_bruker_directory_allowance(self):
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "sample.raw").write_bytes(b"raw")
+            (root / "notes.txt").write_text("not an acquisition")
+            bruker = root / "bruker.d"
+            (bruker / "sub").mkdir(parents=True)
+            (bruker / "sub" / "fid").write_bytes(b"fid")
+
+            self.assertEqual([p.name for p in Command._discover(root, allowed_extensions=[".raw", ".d"])], ["bruker.d", "sample.raw"])
+            self.assertEqual([p.name for p in DirectUploadCommand._discover(root, allowed_extensions=[".raw"])], ["sample.raw"])
+            self.assertEqual(Command._discover(root, allowed_extensions=[".raw"]), [root / "sample.raw"])
+
     def test_directory_stage_reuses_failed_upload_spool_copy(self):
         with TemporaryDirectory() as root:
             root = Path(root)
