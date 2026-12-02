@@ -20,11 +20,13 @@ The pipeline needs `HYE_Metadata.txt` and the `.pg_matrix` / `.pr_matrix` TSV fi
 
 ## Live worklists
 
-MSConnect enables matrix output for paired HYE worklist entries sent to a DIA-NN worker. The `hye-worker` service checks every 30 seconds for completed HYE-A and HYE-B jobs with both matrix artifacts recorded for each job. It pairs runs using their worklist and pair label, then stages the four files in a temporary directory and calls the same `capabilities.hye.main.main("ingest")` used by manual ingestion.
+The acquisition worklist supplies the project, experiment, expected filenames, HYE tags, and pair membership. Assign one active `HYE-A` entry and one active `HYE-B` entry the same HYE pair label in that worklist. Inactive entries are ignored, and a label with duplicate or invalid active members is not analyzed.
 
-The worker saves the counts and species ratios in the MSConnect database. The project-linked QC charts read those results when the pair is ready. The worker uses an isolated analysis database for each pair, so manual ingest and graph generation can run separately. It retries analysis failures on the next pass and logs the source job IDs. Existing DIA-NN jobs can be picked up once their recorded matrix files are accessible.
+1. The acquisition watcher matches the acquisition to its worklist entry and submits it for processing. MSConnect enables DIA-NN matrix export for tagged HYE entries. The processor registers the PG and PR files under the completed job in `RESULTS_ROOT`.
+2. Every five minutes, `hye-worker` checks for complete HYE pairs with both files registered for each job. It stages the four matrices in a temporary workspace and calls the same `capabilities.hye.main.main("ingest")` as manual ingestion. The worker saves the counts and species ratios in MSConnect and links the result to both source jobs. Failed analyses are retried on the next pass and logged with both job IDs.
+3. Open the project's **QC** tab to see the protein ratios grouped by pair and by species, plus the protein and peptide counts. The experiment's **QC** tab shows the same charts for that experiment. MSConnect renders these charts from the saved results when the page loads or refreshes.
 
-The service needs the same Django database as the web service and read access to its `RESULTS_ROOT` mount. SQLite deployments use the shared database path in `.env` (normally `SQLITE_PATH=/app/data/db.sqlite3`). Start `hye-worker` with the updated web image, or run `python manage.py process_hye_matrices` from the server environment for one pass.
+For deployment, apply the Django migration, update the web and DIA-NN worker code, and start the Compose `hye-worker` service with the updated web image. The HYE worker needs the same Django database as the web service and read access to its `RESULTS_ROOT` mount. SQLite deployments use the shared database path in `.env` (normally `SQLITE_PATH=/app/data/db.sqlite3`). Run `python manage.py process_hye_matrices` from the server environment for a single check. A pilot worklist containing one HYE pair can verify the full handoff from the four recorded files to the charts in its project.
 
 ## Run history
 

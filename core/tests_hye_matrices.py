@@ -60,13 +60,20 @@ class HyeMatrixTests(TestCase):
                 self.assertTrue(all(Path(path).stat().st_size > 0 for path in graphs["graph_paths"]))
 
             worklist, jobs = self._create_worklist(matrices)
+            experiment = worklist.experiment
+            project = experiment.project
+            duplicate_run = Run.objects.create(sample=jobs[1].run.sample, run_name="Duplicate HYE-B")
+            duplicate = worklist.entries.create(
+                run=duplicate_run, position=3, file_role=RunFileRole.HYE,
+                hye_pair_label=" HYE-01 ", expected_filename="duplicate.raw",
+            )
             results = root / "results"
             results.mkdir()
             agent = APIClient()
             agent.credentials(HTTP_AUTHORIZATION="Bearer hye-test-token")
             chart_client = APIClient()
-            chart_client.force_authenticate(user=worklist.experiment.project.pi)
-            charts_url = f"/api/qc/details/?program=hye&worklist={worklist.pk}"
+            chart_client.force_authenticate(user=project.pi)
+            charts_url = f"/api/qc/details/?program=hye&project={project.pk}&experiment={experiment.pk}"
 
             with override_settings(RESULTS_ROOT=str(results)), patch.dict(
                 os.environ, {"HYE_DB_PATH": str(output / "protein_analysis.db")}
@@ -76,8 +83,7 @@ class HyeMatrixTests(TestCase):
                     registered = paths if fixture_dir or index == 0 else paths[:1]
                     self._complete_job(agent, job, registered)
                     call_command("process_hye_matrices")
-                    if index == 0 or not fixture_dir:
-                        self.assertFalse(HyeMatrixResult.objects.exists())
+                    self.assertFalse(HyeMatrixResult.objects.exists())
 
                 if not fixture_dir:
                     pending = chart_client.get(charts_url)
@@ -85,7 +91,13 @@ class HyeMatrixTests(TestCase):
                     self.assertEqual(pending.data["entity_count_series"], [])
                     # Reconcile a file registered after job completion, with no job rerun.
                     jobs[1].artifacts.create(artifact_type="raw_output", path=str(paths[-1]))
-                    call_command("process_hye_matrices")
+                call_command("process_hye_matrices")
+                self.assertFalse(HyeMatrixResult.objects.exists())
+                self.assertEqual(chart_client.get(charts_url).data["entity_count_series"], [])
+
+                duplicate.is_active = False
+                duplicate.save(update_fields=["is_active"])
+                call_command("process_hye_matrices")
                 call_command("process_hye_matrices")
                 stored = HyeMatrixResult.objects.get()
                 self.assertEqual((stored.a_job_id, stored.b_job_id), tuple(job.pk for job in jobs))
@@ -104,6 +116,10 @@ class HyeMatrixTests(TestCase):
                     boxes,
                     {organism: _hye_boxplot_summary(ratios) for organism, ratios in manual_result["log2_ratios"].items()},
                 )
+                other_project = Project.objects.create(lab=project.lab, title="Other Project", code="HYE-OTHER", pi=project.pi)
+                outside_project = chart_client.get(f"/api/qc/details/?program=hye&project={other_project.pk}")
+                self.assertEqual(outside_project.data["entity_count_series"], [])
+                self.assertEqual(outside_project.data["protein_ratio_boxes"], [])
                 self.assertEqual(read_matrix_results(ingested["db_path"]), manual_result)
                 if not fixture_dir:
                     self._check_reprocessing(agent, chart_client, charts_url, jobs[1], paths, stored)

@@ -24,6 +24,7 @@ from core.models import (
     WorklistEntry,
 )
 from core.processing.diann import DIA_NN_MATRIX_FILENAME
+from .worklists import group_worklist_pairs, is_complete_pair
 
 
 logger = logging.getLogger(__name__)
@@ -109,17 +110,23 @@ def _analyze_pair(a_job, b_job, artifacts):
 
 def publish_ready_pairs():
     entries = WorklistEntry.objects.filter(
-        Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE),
-        run__sample__name__in=("HYE-A", "HYE-B"),
-    ).exclude(hye_pair_label="")
+        Q(file_role__in=(RunFileRole.HYE, RunFileRole.QC)) | Q(qc_program=QcProgram.HYE),
+        is_active=True,
+    ).exclude(hye_pair_label="").select_related("run__sample")
+    pairs = [
+        (members["HYE-A"][0].run_id, members["HYE-B"][0].run_id)
+        for members in group_worklist_pairs(entries).values()
+        if is_complete_pair(members)
+    ]
+    run_ids = {run_id for pair in pairs for run_id in pair}
     jobs = (
         ProcessingJob.objects.filter(
             status=ProcessingStatus.COMPLETE,
             finished_at__isnull=False,
-            run_id__in=entries.values("run_id"),
+            run_id__in=run_ids,
             pk__in=matrix_artifacts().values("job_id"),
         )
-        .select_related("raw_file", "run__worklist_entry", "run__sample")
+        .select_related("raw_file")
         .order_by("-finished_at", "-pk")
     )
     jobs_by_run = {}
@@ -134,14 +141,9 @@ def publish_ready_pairs():
         if match:
             paths[job_id][match[1].lower()].add(Path(path))
 
-    pairs = defaultdict(dict)
-    for job in jobs_by_run.values():
-        entry = job.run.worklist_entry
-        pairs[entry.worklist_id, entry.hye_pair_label][job.run.sample.name] = job
-
     published = failed = 0
-    for pair in pairs.values():
-        a_job, b_job = pair.get("HYE-A"), pair.get("HYE-B")
+    for a_run_id, b_run_id in pairs:
+        a_job, b_job = jobs_by_run.get(a_run_id), jobs_by_run.get(b_run_id)
         if not a_job or not b_job:
             continue
         if any(set(paths[job.pk]) != {"pg", "pr"} for job in (a_job, b_job)):

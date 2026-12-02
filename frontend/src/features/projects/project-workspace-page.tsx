@@ -19,6 +19,7 @@ import {
   type InstrumentWorklistKind,
   validateWorklistTags,
 } from "@/features/projects/worklist-import";
+import { HyeAnalyticsCharts } from "@/features/qc/hye-analytics-charts";
 import {
   fetchCurrentUser,
   fetchFileMatchExceptions,
@@ -32,6 +33,7 @@ import {
   fetchProjectDiannPreflight,
   fetchFindingsWorkspace,
   fetchProcessingJobs,
+  fetchQcDetails,
   fetchRawFiles,
   indexFindingsWorkspace,
   importProjectWorklist,
@@ -103,12 +105,19 @@ export default function ProjectWorkspacePage() {
   const statusParams = isExperimentRoute ? { experiment: experimentId } : undefined;
   const statusQueryKey = queryKeys.projectResearcherStatus(projectId, statusParams);
   const preflightQueryKey = queryKeys.projectDiannPreflight(projectId, statusParams);
+  const hyeQcParams = { program: "hye", project: projectId, ...statusParams };
 
   const statusQuery = useQuery({
     queryKey: statusQueryKey,
     queryFn: () => fetchProjectResearcherStatus(projectId, statusParams),
     enabled: Number.isFinite(projectId),
     refetchInterval: activeSection === "qc" ? 5_000 : 30_000,
+  });
+  const hyeQcQuery = useQuery({
+    queryKey: queryKeys.qcDetails(hyeQcParams),
+    queryFn: () => fetchQcDetails(hyeQcParams),
+    enabled: Number.isFinite(projectId) && activeSection === "qc",
+    refetchInterval: 5_000,
   });
   const preflightQuery = useQuery({
     queryKey: preflightQueryKey,
@@ -632,14 +641,26 @@ export default function ProjectWorkspacePage() {
             </div>
           </CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-3 md:items-center">
-            <MetricCard label="Tagged HYE injections" value={runs.filter((row) => row.run.file_role === "hye" || row.run.qc_program === "hye").length} detail="A/B control runs" />
+            <MetricCard label="Tagged HYE injections" value={runs.filter((row) => row.hye_worklist).length} detail="A/B control runs" />
             <MetricCard label="HYE pairs" value={hyePairs.length} detail="from worklist labels" />
             <div className="flex flex-wrap gap-2">
-              <Button asChild variant="secondary"><Link to={`/qc/hye?project=${projectId}${isExperimentRoute ? `&experiment=${experimentId}` : ""}`}>Open HYE analysis</Link></Button>
+              <Button asChild variant="secondary"><Link to={`/qc/hye?project=${projectId}${isExperimentRoute ? `&experiment=${experimentId}` : ""}`}>HYE QC workspace</Link></Button>
               <Button asChild variant="secondary"><Link to={`/qc/prtc?project=${projectId}${isExperimentRoute ? `&experiment=${experimentId}` : ""}`}>Open PRTC QC</Link></Button>
             </div>
           </CardContent>
         </Card>
+        <div className="my-4">
+          {hyeQcQuery.data ? (
+            <HyeAnalyticsCharts
+              ratioBoxes={hyeQcQuery.data.protein_ratio_boxes ?? []}
+              entityCounts={hyeQcQuery.data.entity_count_series ?? []}
+            />
+          ) : (
+            <p role={hyeQcQuery.isError ? "alert" : "status"} className="text-sm text-muted-foreground">
+              {hyeQcQuery.isError ? "Unable to load HYE charts." : "Loading HYE charts…"}
+            </p>
+          )}
+        </div>
         <Card>
           <CardHeader><CardTitle>HYE A/B pairs</CardTitle><CardDescription>Pair integrity and acquisition, file, and processor state are shown separately so planned controls are visible before analysis completes.</CardDescription></CardHeader>
           <CardContent className="grid gap-2">
@@ -1040,17 +1061,17 @@ type HyePairGroup = {
 
 function buildHyePairs(rows: ProjectResearcherRun[]): HyePairGroup[] {
   const groups = new Map<string, HyePairGroup>();
-  rows.filter((row) => row.run.file_role === "hye" || row.run.qc_program === "hye" || row.run.hye_pair_label.trim()).forEach((row) => {
-    const label = row.run.hye_pair_label.trim() || ("Unlabeled - " + row.run.run_name);
-    const key = row.worklist_name + "::" + label;
+  for (const row of rows) {
+    if (!row.hye_worklist) continue;
+    const label = row.hye_worklist.pair_label || ("Unlabeled - " + row.run.run_name);
+    const key = row.hye_worklist.pair_label ? `${row.hye_worklist.id}:${label}` : `unlabeled:${row.run.id}`;
     const pair = groups.get(key) ?? { key, label, worklistName: row.worklist_name, a: [], b: [], other: [], issues: [] };
-    const sampleName = row.sample.name.toUpperCase();
-    const mix = String(row.sample.metadata?.mix ?? "").toUpperCase();
-    if (mix === "A" || /HYE[-_ ]?A/.test(sampleName)) pair.a.push(row);
-    else if (mix === "B" || /HYE[-_ ]?B/.test(sampleName)) pair.b.push(row);
+    const sampleName = row.sample.name.trim().toUpperCase();
+    if (sampleName === "HYE-A") pair.a.push(row);
+    else if (sampleName === "HYE-B") pair.b.push(row);
     else pair.other.push(row);
     groups.set(key, pair);
-  });
+  }
   return [...groups.values()].map((pair) => {
     if (!pair.a.length) pair.issues.push("Missing HYE-A");
     if (!pair.b.length) pair.issues.push("Missing HYE-B");

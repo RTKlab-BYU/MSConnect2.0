@@ -11,7 +11,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--loop", action="store_true")
-        parser.add_argument("--interval", type=int, default=30)
+        parser.add_argument("--interval", type=int, default=300, help="Seconds between checks (default: %(default)s).")
 
     def handle(self, *args, **options):
         if options["interval"] < 1:

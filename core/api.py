@@ -38,6 +38,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from capabilities.hye.live import matrix_artifacts
+from capabilities.hye.worklists import group_worklist_pairs, is_active_hye_entry, is_complete_pair
 from core.processing.diann import (
     build_diann_command_options,
     normalize_diann_settings,
@@ -1205,13 +1206,14 @@ def hye_target_profile_snapshot(profile=None):
 def validate_hye_worklist_pairs(worklist):
     entries = list(
         worklist.entries.filter(is_active=True)
-        .filter(Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE))
         .select_related("run__sample")
         .order_by("position")
     )
     grouped = {}
     errors = []
     for entry in entries:
+        if not is_active_hye_entry(entry):
+            continue
         label = entry.hye_pair_label.strip()
         if not label:
             errors.append(f"{entry.expected_filename}: HYE entry needs a pair label.")
@@ -2211,7 +2213,7 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
     if (
         worklist_entry
         and worklist_entry.hye_pair_label
-        and (worklist_entry.file_role == RunFileRole.HYE or worklist_entry.qc_program == QcProgram.HYE)
+        and is_active_hye_entry(worklist_entry)
         and job_metadata.get("job_kind") != "experiment_rollup"
         and _required_engine_for_job(job) in {"diann", "dia-nn"}
     ):
@@ -3649,7 +3651,7 @@ class QcApiMixin:
         qc_entries = []
         for worklist in worklists:
             for entry in worklist.entries.all():
-                if entry.file_role in {RunFileRole.QC, RunFileRole.HYE} or entry.qc_program == QcProgram.HYE:
+                if is_active_hye_entry(entry):
                     qc_entries.append(entry)
 
         run_ids = [entry.run_id for entry in qc_entries]
@@ -3717,36 +3719,18 @@ class QcApiMixin:
             profile_key = f"{target_profile.get('name', 'HYE Standard')}:{target_profile.get('version', '1.0')}"
             target_profiles[profile_key] = target_profile
             targets = target_profile.get("targets") or DEFAULT_HYE_TARGETS
-            labels = []
-            seen_labels = set()
-            for entry in worklist.entries.all():
-                if (
-                    (entry.file_role in {RunFileRole.QC, RunFileRole.HYE} or entry.qc_program == QcProgram.HYE)
-                    and entry.hye_pair_label
-                    and entry.hye_pair_label not in seen_labels
-                ):
-                    labels.append(entry.hye_pair_label)
-                    seen_labels.add(entry.hye_pair_label)
-
-            entries_by_label = {}
-            for entry in worklist.entries.all():
-                if not entry.hye_pair_label:
-                    continue
-                if entry.file_role not in {RunFileRole.QC, RunFileRole.HYE} and entry.qc_program != QcProgram.HYE:
-                    continue
-                label_entries = entries_by_label.setdefault(entry.hye_pair_label, {})
-                label_entries[entry.run.sample.name] = entry
-
-            for label in labels:
-                pair_entries = entries_by_label.get(label, {})
-                a_entry = pair_entries.get("HYE-A")
-                b_entry = pair_entries.get("HYE-B")
+            for (_, label), members in group_worklist_pairs(worklist.entries.all()).items():
+                a_entries = members.get("HYE-A", [])
+                b_entries = members.get("HYE-B", [])
+                a_entry = a_entries[0] if len(a_entries) == 1 else None
+                b_entry = b_entries[0] if len(b_entries) == 1 else None
+                valid_pair = is_complete_pair(members)
                 a_run_id = a_entry.run_id if a_entry else None
                 b_run_id = b_entry.run_id if b_entry else None
                 use_matrices = a_run_id in matrix_jobs or b_run_id in matrix_jobs
                 jobs = matrix_jobs if use_matrices else complete_jobs
-                a_job = jobs.get(a_run_id)
-                b_job = jobs.get(b_run_id)
+                a_job = jobs.get(a_run_id) if valid_pair else None
+                b_job = jobs.get(b_run_id) if valid_pair else None
                 matrix_result = {}
                 if use_matrices and a_job and b_job:
                     matrix_result = matrix_results.get((a_job.id, b_job.id, a_job.finished_at, b_job.finished_at), {})
@@ -3765,7 +3749,7 @@ class QcApiMixin:
                 )
 
                 organism_rows = []
-                pair_state = "incomplete" if use_matrices and not matrix_result else "pass"
+                pair_state = "incomplete" if not valid_pair or (use_matrices and not matrix_result) else "pass"
                 pair_complete = bool(matrix_result) if use_matrices else bool(a_job and b_job)
                 shared_total_n = 0
 
@@ -3874,7 +3858,7 @@ class QcApiMixin:
 
                 if matrix_result:
                     counts = matrix_result["counts"]
-                elif not use_matrices:
+                elif not use_matrices and a_job and b_job:
                     a_proteins = protein_entities_by_job.get(getattr(a_job, "id", None), set())
                     b_proteins = protein_entities_by_job.get(getattr(b_job, "id", None), set())
                     a_peptides = peptide_entities_by_job.get(getattr(a_job, "id", None), set())
@@ -5365,7 +5349,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             summary = {**summary, "experiment_id": experiment.id, "experiment_name": experiment.name}
         runs = (
             Run.objects.filter(sample__experiment__project=project)
-            .select_related("sample", "sample__experiment")
+            .select_related("sample", "sample__experiment", "worklist_entry__worklist")
             .prefetch_related("raw_files", "processing_jobs", "processing_jobs__artifacts")
             .order_by("worklist_position", "run_name", "id")
         )
@@ -5394,6 +5378,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     "sample": SampleSerializer(run.sample).data,
                     "worklist_entry_id": entry.id if entry else None,
                     "worklist_name": entry.worklist.name if entry else "",
+                    "hye_worklist": (
+                        {"id": entry.worklist_id, "pair_label": entry.hye_pair_label.strip()}
+                        if entry and is_active_hye_entry(entry) else None
+                    ),
                     "raw_file": RawFileSerializer(latest_raw).data if latest_raw else None,
                     "raw_file_count": len(raw_files),
                     "processing_job": ProcessingJobSerializer(latest_job).data if latest_job else None,
@@ -7275,7 +7263,7 @@ class AcquisitionWorklistViewSet(AuthenticatedModelViewSet):
         pair_errors = validate_hye_worklist_pairs(worklist)
         if pair_errors:
             raise ValidationError({"hye_pairs": pair_errors})
-        if worklist.entries.filter(is_active=True).filter(Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE)).exists():
+        if any(is_active_hye_entry(entry) for entry in worklist.entries.filter(is_active=True).select_related("run__sample")):
             metadata = {**(worklist.metadata or {})}
             metadata["hye_target_profile"] = metadata.get("hye_target_profile") or hye_target_profile_snapshot()
             worklist.metadata = metadata

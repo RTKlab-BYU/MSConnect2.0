@@ -20,6 +20,7 @@ export function HyeAnalyticsCharts({
   return (
     <section className="grid gap-4">
       <ProteinRatioBoxplot data={ratioBoxes} />
+      <ProteinRatioBoxplot data={ratioBoxes} groupBySpecies />
       <div className="grid gap-4 xl:grid-cols-2">
         <EntityCountScatter data={entityCounts} kind="protein" />
         <EntityCountScatter data={entityCounts} kind="peptide" />
@@ -28,17 +29,21 @@ export function HyeAnalyticsCharts({
   );
 }
 
-function ProteinRatioBoxplot({ data }: { data: RatioBox[] }) {
-  const pairLabels = [...new Map<string, string>(data.map((box): [string, string] => [box.pair_key, box.pair_label])).entries()];
-  const width = Math.max(760, pairLabels.length * 112 + 100);
+function ProteinRatioBoxplot({ data, groupBySpecies = false }: { data: RatioBox[]; groupBySpecies?: boolean }) {
+  const slotKey = (box: RatioBox) => groupBySpecies ? `${box.organism}:${box.pair_key}` : box.pair_key;
+  const displayBoxes = groupBySpecies
+    ? SPECIES.flatMap((species) => data.filter((box) => box.organism === species.key))
+    : data;
+  const labels = [...new Map(displayBoxes.map((box) => [slotKey(box), box.pair_label]))];
+  const width = Math.max(760, labels.length * (groupBySpecies ? 74 : 112) + 100);
   const height = 400;
   const left = 58;
   const right = 28;
-  const top = 24;
+  const top = groupBySpecies ? 42 : 24;
   const bottom = 132;
   const plotWidth = width - left - right;
   const plotHeight = height - top - bottom;
-  const values = data.flatMap((box) => [box.lower_whisker, box.upper_whisker]).filter(Number.isFinite);
+  const values = displayBoxes.flatMap((box) => [box.lower_whisker, box.upper_whisker]).filter(Number.isFinite);
   let min = values.length ? Math.min(...values) : -1;
   let max = values.length ? Math.max(...values) : 1;
   if (min === max) {
@@ -49,7 +54,7 @@ function ProteinRatioBoxplot({ data }: { data: RatioBox[] }) {
   min -= padding;
   max += padding;
   const y = (value: number) => top + ((max - value) / (max - min)) * plotHeight;
-  const xStep = pairLabels.length ? plotWidth / pairLabels.length : plotWidth;
+  const xStep = labels.length ? plotWidth / labels.length : plotWidth;
   const boxWidth = Math.min(17, xStep / 5);
   const speciesColor = (organism: string) => SPECIES.find((species) => species.key === organism)?.color ?? "#7c3aed";
   const ticks = Array.from({ length: 5 }, (_, index) => max - ((max - min) * index) / 4);
@@ -57,11 +62,11 @@ function ProteinRatioBoxplot({ data }: { data: RatioBox[] }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Protein ratios by HYE pair</CardTitle>
+        <CardTitle>{groupBySpecies ? "Protein ratios by species" : "Protein ratios by HYE pair"}</CardTitle>
         <CardDescription>Per-protein log2(HYEA/HYEB) distributions for proteins quantified in both runs.</CardDescription>
       </CardHeader>
       <CardContent>
-        {data.length ? <>
+        {displayBoxes.length ? <>
           <div className="mb-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
             {SPECIES.map((species) => <span key={species.key} className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: species.color }} />{species.label}</span>)}
           </div>
@@ -73,10 +78,17 @@ function ProteinRatioBoxplot({ data }: { data: RatioBox[] }) {
               </g>)}
               {min <= 0 && max >= 0 ? <line x1={left} x2={width - right} y1={y(0)} y2={y(0)} stroke="hsl(var(--foreground))" strokeOpacity="0.45" /> : null}
               <line x1={left} x2={left} y1={top} y2={top + plotHeight} stroke="hsl(var(--border))" />
-              {data.map((box) => {
-                const pairIndex = pairLabels.findIndex(([key]) => key === box.pair_key);
+              {groupBySpecies ? SPECIES.map((species) => {
+                const first = displayBoxes.findIndex((box) => box.organism === species.key);
+                if (first === -1) return null;
+                const count = displayBoxes.filter((box) => box.organism === species.key).length;
+                return <text key={species.key} x={left + (first + count / 2) * xStep} y={top - 14} textAnchor="middle" fontSize="11" fill="hsl(var(--foreground))">{species.label}</text>;
+              }) : null}
+              {displayBoxes.map((box) => {
+                const pairIndex = labels.findIndex(([key]) => key === slotKey(box));
                 const speciesIndex = Math.max(0, SPECIES.findIndex((species) => species.key === box.organism));
-                const center = left + (pairIndex + 0.5) * xStep + (speciesIndex - 1) * boxWidth * 1.35;
+                const offset = groupBySpecies ? 0 : (speciesIndex - 1) * boxWidth * 1.35;
+                const center = left + (pairIndex + 0.5) * xStep + offset;
                 const boxTop = y(box.q3);
                 const boxBottom = y(box.q1);
                 const fill = speciesColor(box.organism);
@@ -90,7 +102,7 @@ function ProteinRatioBoxplot({ data }: { data: RatioBox[] }) {
                   <line x1={center - boxWidth / 2} x2={center + boxWidth / 2} y1={y(box.median)} y2={y(box.median)} stroke="#111827" strokeWidth="2" />
                 </g>;
               })}
-              {pairLabels.map(([key, label], index) => {
+              {labels.map(([key, label], index) => {
                 const center = left + (index + 0.5) * xStep;
                 return <text key={key} x={center} y={top + plotHeight + 16} transform={`rotate(-42 ${center} ${top + plotHeight + 16})`} textAnchor="end" fontSize="10" fill="hsl(var(--muted-foreground))">{label}</text>;
               })}

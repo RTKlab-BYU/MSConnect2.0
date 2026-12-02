@@ -950,6 +950,7 @@ export type ProjectResearcherRun = {
   sample: Sample;
   worklist_entry_id: EntityId | null;
   worklist_name: string;
+  hye_worklist: { id: EntityId; pair_label: string } | null;
   raw_file: RawFile | null;
   raw_file_count: number;
   processing_job: ProcessingJob | null;

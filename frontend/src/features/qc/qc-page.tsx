@@ -142,10 +142,9 @@ export default function QcPage() {
         }
       />
 
-      <Tabs className="grid gap-4" value={program} onValueChange={(value) => navigate(value === "prtc" ? "/qc/prtc" : value === "instrument" ? "/qc/instrument" : "/qc/hye")}>
+      <Tabs className="grid gap-4" value={program} onValueChange={(value) => navigate(value === "prtc" ? "/qc/prtc" : "/qc/hye")}>
         <TabsList>
           <TabsTrigger value="hye">HYE</TabsTrigger>
-          <TabsTrigger value="instrument">Instrument</TabsTrigger>
           <TabsTrigger value="prtc">PRTC</TabsTrigger>
         </TabsList>
 
