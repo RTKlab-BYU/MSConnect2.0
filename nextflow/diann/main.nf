@@ -49,7 +49,7 @@ process DIANN_SEARCH {
     script:
     def inputArgs = input_paths.collect { "--f '${it.toString().replace("'", "'\\''")}'" }.join(' ')
     def referenceArgs = reference_type == 'library' ? "--lib '${reference_path.toString().replace("'", "'\\''")}'" : "--fasta '${reference_path.toString().replace("'", "'\\''")}' --fasta-search"
-    def helper = reference_type == 'fasta' ? "python '${helper_path}' '${selected_executable}'" : "'${selected_executable}'"
+    def helper = reference_type == 'fasta' ? "python3 '${helper_path}' '${selected_executable}'" : "'${selected_executable}'"
     def reserved = ['--f', '--out', '--lib', '--fasta', '--threads', '--fasta-search', '--gen-spec-lib', '--predictor', '--out-lib'] as Set
     def optionTokens = diann_options.collect { it.toString() }
     def valueOptions = ['--f', '--out', '--lib', '--fasta', '--threads', '--out-lib'] as Set
@@ -64,7 +64,7 @@ process DIANN_SEARCH {
     set -euo pipefail
     ${helper} ${inputArgs} ${referenceArgs} ${libraryArgs} ${extraArgs} --out report.parquet --threads ${thread_count} > diann.log 2>&1
     test -s report.parquet
-    python - <<'PY'
+    python3 - <<'PY'
     import json, os, pathlib, subprocess
     paths = ${groovy.json.JsonOutput.toJson(input_paths)}
     files = [{"path": p, "size_bytes": pathlib.Path(p).stat().st_size} for p in paths]

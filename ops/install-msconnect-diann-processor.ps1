@@ -12,7 +12,7 @@ if (-not (Test-Path -LiteralPath $runner)) { throw "Processor runner not found: 
 if (-not (Test-Path -LiteralPath $EnvFile)) { throw "Processor env file not found: $EnvFile" }
 
 $actionArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$runner`" -ProjectDir `"$ProjectDir`" -EnvFile `"$EnvFile`" -WslProjectDir `"$WslProjectDir`" -Distro `"$Distro`" -Action run"
-$action = New-ScheduledTaskAction -Execute "PowerShell.exe" -Argument $actionArgs -WorkingDirectory $ProjectDir
+$action = New-ScheduledTaskAction -Execute "PowerShell.exe" -Argument "-WindowStyle Hidden $actionArgs" -WorkingDirectory $ProjectDir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $restart = New-ScheduledTaskSettingsSet -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest

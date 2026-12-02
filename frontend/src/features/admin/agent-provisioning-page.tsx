@@ -19,6 +19,7 @@ export default function AgentProvisioningPage() {
   const view = searchParams.get("view") === "compute" ? "compute" : "setup";
   const [createOpen, setCreateOpen] = useState(false);
   const [role, setRole] = useState<"watcher" | "processor">("watcher");
+  const [processorRuntime, setProcessorRuntime] = useState<"docker" | "host">("docker");
   const [name, setName] = useState("");
   const [apiUrl, setApiUrl] = useState(`${window.location.origin}/api`);
   const [engine, setEngine] = useState("diann");
@@ -26,6 +27,10 @@ export default function AgentProvisioningPage() {
   const [rawRoot, setRawRoot] = useState("/mnt/msconnect/raw");
   const [resultsRoot, setResultsRoot] = useState("/mnt/msconnect/results");
   const [sharedRoot, setSharedRoot] = useState("/mnt/msconnect/shared");
+  const [sambaServer, setSambaServer] = useState("");
+  const [rawShare, setRawShare] = useState("msconnect_raw");
+  const [resultsShare, setResultsShare] = useState("msconnect_results");
+  const [sharedShare, setSharedShare] = useState("msconnect_shared");
   const [created, setCreated] = useState<AgentProvisioningCreated | null>(null);
   const [copied, setCopied] = useState<"key" | "setup" | null>(null);
   const [copyError, setCopyError] = useState("");
@@ -35,7 +40,22 @@ export default function AgentProvisioningPage() {
   const createMutation = useMutation({
     mutationFn: () => createProvisionedAgent(role === "watcher"
       ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), spool_root: "C:\\MSConnect2\\spool" }
-      : { role, name: name.trim(), api_url: apiUrl.trim(), engine, raw_root: rawRoot.trim(), results_root: resultsRoot.trim(), shared_root: sharedRoot.trim() }),
+      : {
+        role,
+        name: name.trim(),
+        api_url: apiUrl.trim(),
+        engine,
+        runtime: processorRuntime,
+        raw_root: rawRoot.trim(),
+        results_root: resultsRoot.trim(),
+        shared_root: sharedRoot.trim(),
+        ...(processorRuntime === "host" ? {
+          samba_server: sambaServer.trim(),
+          raw_share: rawShare.trim(),
+          results_share: resultsShare.trim(),
+          shared_share: sharedShare.trim(),
+        } : {}),
+      }),
     onSuccess: (value) => { setCreated(value); void agentsQuery.refetch(); },
   });
   const deleteMutation = useMutation({
@@ -82,16 +102,27 @@ export default function AgentProvisioningPage() {
             <label className="grid gap-1 text-sm font-medium">Assigned MS instrument<select className="h-10 rounded-md border border-input bg-background px-3" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value="">Select an instrument</option>{instruments.map((item) => <option key={item.id} value={item.id}>{item.nickname} · {item.manufacturer} {item.model}</option>)}</select></label>
             <p className="text-sm text-muted-foreground">Acquisition folders are configured per completed worklist. The watcher receives each folder from the server.</p>
           </> : <>
-            <p className="text-sm text-muted-foreground md:col-span-2">The setup block runs in Ubuntu on WSL2. Install WSL2 and Docker Desktop with Ubuntu integration first, and mount the server’s raw, results, and shared-reference folders in WSL. The block creates the expected directories, then checks that they are backed by mounted shares.</p>
-            <label className="grid gap-1 text-sm font-medium">Processor engine<select className="h-10 rounded-md border border-input bg-background px-3" value={engine} onChange={(event) => setEngine(event.target.value)}><option value="diann">DIA-NN 2.7.0 through Nextflow</option></select></label>
+            <p className="text-sm text-muted-foreground md:col-span-2">Choose Docker for the pinned container. Choose Native WSL2 to use DiaNN installations already on the Windows computer. Both modes read inputs and write results through server shares mounted inside WSL.</p>
+            <label className="grid gap-1 text-sm font-medium">Processor runtime<select className="h-10 rounded-md border border-input bg-background px-3" value={processorRuntime} onChange={(event) => setProcessorRuntime(event.target.value as "docker" | "host")}><option value="docker">Docker Desktop · DiaNN 2.7.0</option><option value="host">Native WSL2 · Windows DiaNN installs</option></select></label>
+            <label className="grid gap-1 text-sm font-medium">Processor engine<select className="h-10 rounded-md border border-input bg-background px-3" value={engine} onChange={(event) => setEngine(event.target.value)}><option value="diann">DIA-NN with Nextflow</option></select></label>
             <div className="hidden md:block" />
-            <label className="grid gap-1 text-sm font-medium">Raw file share mounted in WSL<Input value={rawRoot} onChange={(event) => setRawRoot(event.target.value)} /></label>
-            <label className="grid gap-1 text-sm font-medium">Results share mounted in WSL<Input value={resultsRoot} onChange={(event) => setResultsRoot(event.target.value)} /></label>
-            <label className="grid gap-1 text-sm font-medium md:col-span-2">References and workflow share mounted in WSL<Input value={sharedRoot} onChange={(event) => setSharedRoot(event.target.value)} /></label>
+            <label className="grid gap-1 text-sm font-medium">WSL mount point for raw files<Input value={rawRoot} onChange={(event) => setRawRoot(event.target.value)} /></label>
+            <label className="grid gap-1 text-sm font-medium">WSL mount point for results<Input value={resultsRoot} onChange={(event) => setResultsRoot(event.target.value)} /></label>
+            <label className="grid gap-1 text-sm font-medium md:col-span-2">WSL mount point for references and workflow<Input value={sharedRoot} onChange={(event) => setSharedRoot(event.target.value)} /></label>
+            {processorRuntime === "host" ? <>
+              <div className="md:col-span-2 rounded-md border bg-muted/40 p-3 text-sm">
+                <h3 className="font-semibold">Connect the Windows Processor to the Server’s Samba Shares</h3>
+                <p className="mt-1 text-muted-foreground">The generated setup prompts for an SMB account, stores it in a root-only credentials file, adds persistent WSL CIFS mounts, and checks that raw/references are readable and results are writable. Allow SMB over TCP 445 from this computer to the Samba server. If no DiaNN CLI is found, setup downloads the official 2.7.0 Academia installer, verifies its SHA-256, and may ask for Windows administrator approval to install it.</p>
+              </div>
+              <label className="grid gap-1 text-sm font-medium md:col-span-2">Samba server DNS name or IP<Input value={sambaServer} onChange={(event) => setSambaServer(event.target.value)} placeholder="msconnect-server.tailnet-name.ts.net" autoComplete="off" /><span className="text-xs font-normal text-muted-foreground">Use a host reachable from WSL, such as the server’s Tailscale IP or MagicDNS name.</span></label>
+              <label className="grid gap-1 text-sm font-medium">Raw share name<Input value={rawShare} onChange={(event) => setRawShare(event.target.value)} autoComplete="off" /></label>
+              <label className="grid gap-1 text-sm font-medium">Results share name<Input value={resultsShare} onChange={(event) => setResultsShare(event.target.value)} autoComplete="off" /></label>
+              <label className="grid gap-1 text-sm font-medium md:col-span-2">Shared references and workflow share name<Input value={sharedShare} onChange={(event) => setSharedShare(event.target.value)} autoComplete="off" /></label>
+            </> : null}
           </>}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button disabled={!name.trim() || (role === "watcher" && !instrumentId) || createMutation.isPending} onClick={() => createMutation.mutate()}><KeyRound className="h-4 w-4" />{createMutation.isPending ? "Creating…" : "Create node and key"}</Button>
+          <Button disabled={!name.trim() || (role === "watcher" && !instrumentId) || (role === "processor" && processorRuntime === "host" && !sambaServer.trim()) || createMutation.isPending} onClick={() => createMutation.mutate()}><KeyRound className="h-4 w-4" />{createMutation.isPending ? "Creating…" : "Create node and key"}</Button>
           <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>Cancel</Button>
           <span className="text-xs text-muted-foreground">The new key is shown once. Copy it into the target computer’s local environment.</span>
         </div>
@@ -114,10 +145,13 @@ export default function AgentProvisioningPage() {
 
 function ProvisioningSteps({ created, copied, copyError, onCopy, onClose }: { created: AgentProvisioningCreated; copied: "key" | "setup" | null; copyError: string; onCopy: (value: string, target: "key" | "setup") => void; onClose: () => void }) {
   const isProcessor = created.role === "processor";
-  const commandTitle = isProcessor ? "Bash setup block · Ubuntu on WSL2" : "PowerShell setup block · MS acquisition computer";
+  const isNativeDiann = isProcessor && created.instructions.runtime === "host";
+  const commandTitle = isNativeDiann ? "Native processor setup · Ubuntu on WSL2" : isProcessor ? "Docker setup block · Ubuntu on WSL2" : "PowerShell setup block · MS acquisition computer";
   return <Card>
     <CardHeader><CardTitle>Set up {created.name}</CardTitle><CardDescription>{isProcessor
-      ? "On the Processor computer, open Ubuntu (WSL2). Copy the Bash block below and paste it into the terminal. When it asks for the key, copy the key from this page, paste it into the terminal, and press Enter. The script checks the connection and starts the Processor."
+      ? isNativeDiann
+        ? "On the Processor computer, open Ubuntu (WSL2). Copy the setup block below into the terminal. It configures the Samba mounts, installs Nextflow and the MSConnect agent, then securely prompts for the SMB password and one-time processor key. It reports DiaNN versions to this server and installs verified 2.7.0 Academia if none is found."
+        : "On the Processor computer, open Ubuntu (WSL2). Copy the Bash block below and paste it into the terminal. When it asks for the key, copy the key from this page, paste it into the terminal, and press Enter. The script checks the connection and starts the Processor."
       : "On the mass spectrometer acquisition computer, open PowerShell. Copy the PowerShell block below and paste it into the window. When it asks for the key, copy the key from this page, paste it into PowerShell, and press Enter. The script checks the connection and starts the Watcher."}</CardDescription></CardHeader>
     <CardContent className="grid gap-4">
       <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
@@ -125,9 +159,10 @@ function ProvisioningSteps({ created, copied, copyError, onCopy, onClose }: { cr
         <Button variant="secondary" onClick={() => onCopy(created.token, "key")}>{copied === "key" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}{copied === "key" ? "Copied" : "Copy key"}</Button>
       </div>
       <p className="text-sm text-warning">The key is shown once and is stored only as a hash. Keep this page open until you have pasted it into the setup prompt.</p>
+      {isNativeDiann ? <SambaMountWalkthrough samba={created.instructions.samba} /> : null}
       <InstructionBlock title={commandTitle} value={created.instructions.install_and_check} copied={copied === "setup"} onCopy={() => onCopy(created.instructions.install_and_check, "setup")} />
       {copyError ? <p role="alert" aria-live="assertive" className="text-sm text-destructive">{copyError}</p> : null}
-      <div className="rounded-md border bg-secondary/20 p-3 text-sm text-muted-foreground">The key is active now. The setup block runs a connection check automatically; keep the Watcher PowerShell window open, or wait for the Processor setup to report that its service started.</div>
+      <div className="rounded-md border bg-secondary/20 p-3 text-sm text-muted-foreground">{isNativeDiann ? "The key is active now. The setup block saves the Samba mounts and reports installed DiaNN versions. Add approved WSL executable paths to the shared version catalog before starting the hidden processor task." : "The key is active now. The setup block runs a connection check automatically; keep the Watcher PowerShell window open, or wait for the Processor setup to report that its service started."}</div>
       <Button variant="secondary" className="w-fit" onClick={onClose}>Return to Nodes & compute</Button>
     </CardContent>
   </Card>;
@@ -135,6 +170,29 @@ function ProvisioningSteps({ created, copied, copyError, onCopy, onClose }: { cr
 
 function InstructionBlock({ title, value, copied, onCopy }: { title: string; value: string; copied: boolean; onCopy: () => void }) {
   return <section className="grid min-w-0 gap-2"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{title}</h3><Button size="sm" variant="secondary" onClick={onCopy}>{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy setup block"}</Button></div><pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-950 p-4 text-xs leading-5 text-slate-100"><code>{value}</code></pre></section>;
+}
+
+function SambaMountWalkthrough({ samba }: { samba: NonNullable<AgentProvisioningCreated["instructions"]["samba"]> | undefined }) {
+  if (!samba) return null;
+  const shareBlock = (key: "raw" | "results" | "shared", backingPath: string) => `[${samba.shares[key]}]\n  path = ${backingPath}\n  browseable = no\n  valid users = @msconnect-processors\n  read only = ${key !== "results" ? "yes" : "no"}\n  create mask = 0660\n  directory mask = 0770`;
+  return <details className="rounded-md border bg-muted/30 p-3">
+    <summary className="cursor-pointer font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Samba Server Setup and WSL Mount Walkthrough</summary>
+    <div className="mt-3 grid gap-4 text-sm">
+      <ol className="ml-5 list-decimal space-y-2 text-muted-foreground">
+        <li>On the Samba server, map these share names to the deployment’s actual raw, results, and shared-reference directories. Replace the example backing paths below.</li>
+        <li>Use an existing SMB service account or create one with read access to raw/shared and write access to results. Ensure it has the same filesystem permissions; the example commands below create a dedicated local account and reload Samba.</li>
+        <li>Allow TCP 445 only from the processor machines over the site network or tailnet. The processor setup prompts for the SMB username/password; it stores them in <code>/etc/samba/msconnect-credentials</code> owned by root with mode <code>0600</code>.</li>
+        <li>The generated WSL setup writes persistent CIFS entries in <code>/etc/fstab</code>, mounts raw/shared read-only and results read/write, then checks readability and result write access. Keep these WSL paths identical to the paths used by the server.</li>
+      </ol>
+      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-950 p-3 text-xs leading-5 text-slate-100"><code>{[
+        shareBlock("raw", "/replace/with/server/raw-storage"),
+        shareBlock("results", "/replace/with/server/results"),
+        shareBlock("shared", "/replace/with/server/shared"),
+      ].join("\n\n")}</code></pre>
+      <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-950 p-3 text-xs leading-5 text-slate-100"><code>{"sudo groupadd --system msconnect-processors\nsudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid msconnect-processors msconnect-processor\nsudo smbpasswd -a msconnect-processor\nsudo systemctl reload smbd"}</code></pre>
+      <p className="text-xs text-muted-foreground">The results share must be writable by the SMB account so Nextflow outputs, reports, logs, and manifests remain visible to the server for import.</p>
+    </div>
+  </details>;
 }
 
 function AgentList({ title, agents, icon, busy, onDelete }: { title: string; agents: ProvisionedAgent[]; icon: "watcher" | "processor"; busy: boolean; onDelete: (agent: ProvisionedAgent) => void }) {

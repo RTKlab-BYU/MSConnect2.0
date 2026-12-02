@@ -83,6 +83,7 @@ urlpatterns = [
     path("agents/ping/", api.AgentPingView.as_view()),
     path("agents/config/", api.AgentConfigView.as_view()),
     path("agents/heartbeat/", api.AgentHeartbeatView.as_view()),
+    path("agents/diann-inventory/", api.AgentDiannInventoryView.as_view()),
     path("agents/raw-files/import/", api.AgentRawFileImportView.as_view()),
     path("agents/ingestion-failures/", api.AgentIngestionFailureView.as_view()),
     path("processing-jobs/claim-next/", api.ProcessingJobClaimView.as_view()),

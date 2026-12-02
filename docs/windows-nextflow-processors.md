@@ -3,9 +3,10 @@
 > Current setup uses the 2.7.0 Nextflow container generated from **Admin → Agent setup**. See [diann-node-operations.md](diann-node-operations.md) for deployment steps and [diann-nextflow-operations.md](diann-nextflow-operations.md) for runtime behavior. The manual Conda/DIA-NN 2.2.0 layout below is retained as historical guidance for existing nodes.
 
 This deployment runs the MSConnect processor agent and Nextflow inside WSL2 on
-each Windows processor. Windows remains the host OS; the agent, Nextflow, and
-pinned DIA-NN Conda environments run in Linux. The server, watchers, and job
-queue are unchanged.
+each Windows processor. The default is the pinned Linux runtime. An optional
+`host` runtime calls DIA-NN installations already present on Windows through
+WSL interop, and reports each detected version and executable path to the
+server in processor heartbeats.
 
 ## Shared deployment files
 
@@ -24,12 +25,23 @@ for example `/srv/msconnect/shared/nextflow/diann/`:
 
 The Linux DIA-NN executable is a separately downloaded, approved distribution,
 not a Conda package. The Conda environment supplies the Python runtime for the
-helper; install the .NET 8 SDK and Linux runtime dependencies required by the
-selected DIA-NN release in WSL. The starter catalog contains DIA-NN 2.2.0, the
-version already used by the repository's worker configuration. Its binary must
-be installed at the catalog path on each node, and the env must be provisioned
-on all nodes before enabling that version in a pipeline. Add other versions by
-adding their approved distribution, environment file, and catalog entry.
+helper. For a Windows-host install, set `MSCONNECT_DIANN_RUNTIME=host` in the
+agent env file. The runner discovers DIA-NN uninstall records and executables
+in common Windows installation folders; heartbeats publish
+`diann_available_versions` and each installation path to the server. Discovery
+is cached for 15 minutes.
+
+If discovery returns no Windows DIA-NN CLI, the native setup downloads the
+official [DIA-NN 2.7.0 Academia MSI](https://github.com/vdemichev/DiaNN/releases/download/2.0/DIA-NN-2.7.0-Academia.msi), verifies its pinned SHA-256, and installs it silently after Windows administrator approval. The MSI is not downloaded when any DiaNN CLI is already present.
+
+To run a Windows install, add an approved entry to `versions.json` with its
+WSL path (for example `/mnt/c/Program Files/DIA-NN/DiaNN.exe`) and
+`"conda_env": null`, then select that version in the pipeline. Use the
+`local` Nextflow profile so the executable runs through WSL interop. The runner
+check verifies that the selected version is installed. Add approved entries
+for lab-used 2.7.x builds and the newest stable build; the server's node
+inventory then shows where each version is available. Keep an entry in the
+catalog for each version before selecting it in a pipeline.
 Workers should not modify shared references.
 
 ## Windows processor setup
@@ -91,9 +103,10 @@ Set-ExecutionPolicy -Scope Process Bypass
 ```
 
 `check` verifies required environment values, WSL mount paths, Python,
-Nextflow, Conda, catalog entries, DIA-NN executable presence, and Tailscale DNS
-resolution. `once` claims at most one queued job for a smoke run. `run` keeps the
-agent polling. The installer registers a per-user Scheduled Task at logon and
+Nextflow, catalog entries, DIA-NN executable presence, and Tailscale DNS
+resolution. Conda is required only for the default runtime; `host` checks the
+Windows DIA-NN inventory. `once` claims at most one queued job for a smoke run.
+`run` keeps the agent polling. The installer registers a per-user Scheduled Task at logon and
 restarts it after failure; the Windows account must be signed in for its WSL2
 distribution to run. Logs are written by the processor agent under
 `RESULTS_ROOT/jobs/<job-id>/process.log`.
