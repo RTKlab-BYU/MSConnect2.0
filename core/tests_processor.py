@@ -176,6 +176,47 @@ class NextflowProcessorPreparationTests(SimpleTestCase):
         self.assertEqual(execution.command[execution.command.index("--threads") + 1], "2")
         self.assertTrue(any(item["artifact_type"] == "diann_report" and item["path"].endswith("report.parquet") for item in execution.artifact_files))
 
+    def test_native_diann_job_uses_workflow_and_helper_from_local_msconnect_checkout(self):
+        workflow = "/mnt/c/MSConnect2/nextflow/diann/main.nf"
+        catalog = "/mnt/msconnect/shared/nextflow/diann/versions.json"
+        with TemporaryDirectory() as temp_dir, patch.dict(
+            "os.environ",
+            {
+                "MSCONNECT_DIANN_RUNTIME": "host",
+                "MSCONNECT_DIANN_NEXTFLOW_WORKFLOW": workflow,
+                "MSCONNECT_DIANN_VERSION_CATALOG": catalog,
+            },
+        ):
+            execution = prepare_job_execution(
+                {
+                    "id": 904,
+                    "pipeline": {
+                        "parameters": {
+                            "adapter": "diann",
+                            "execution_mode": "nextflow",
+                            "nextflow_workflow": "/opt/msconnect/nextflow/diann/main.nf",
+                            "nextflow_config": "/opt/msconnect/nextflow/diann/nextflow.config",
+                            "nextflow_version_catalog": "/opt/msconnect/nextflow/diann/versions.json",
+                            "nextflow_profile": "conda",
+                            "diann_version": "2.7.0",
+                            "fasta": "/mnt/msconnect/shared/reference/human.fasta",
+                            "cli_script": "/opt/msconnect/diann_search.py",
+                        }
+                    },
+                    "raw_file": {"storage_path": "/mnt/msconnect/raw/sample.raw"},
+                    "run": {"name": "native-run"},
+                },
+                results_root=Path(temp_dir),
+            )
+
+        command = execution.command
+        self.assertEqual(command[command.index("run") + 1], workflow)
+        self.assertEqual(command[command.index("-c") + 1], "/mnt/c/MSConnect2/nextflow/diann/nextflow.config")
+        self.assertEqual(command[command.index("-profile") + 1], "local")
+        self.assertEqual(command[command.index("--version_catalog") + 1], catalog)
+        self.assertEqual(command[command.index("--cli_script") + 1], str(Path(__file__).resolve().parents[1] / "core" / "processing" / "diann_search.py"))
+        self.assertEqual(command[command.index("--fasta") + 1], "/mnt/msconnect/shared/reference/human.fasta")
+
     def test_nextflow_job_requires_version_and_workflow(self):
         with TemporaryDirectory() as temp_dir:
             with self.assertRaisesRegex(ValueError, "nextflow_workflow and diann_version"):

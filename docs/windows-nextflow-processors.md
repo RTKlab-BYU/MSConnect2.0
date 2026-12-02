@@ -34,6 +34,14 @@ is cached for 15 minutes.
 If discovery returns no Windows DIA-NN CLI, the native setup downloads the
 official [DIA-NN 2.7.0 Academia MSI](https://github.com/vdemichev/DiaNN/releases/download/2.0/DIA-NN-2.7.0-Academia.msi), verifies its pinned SHA-256, and installs it silently after Windows administrator approval. The MSI is not downloaded when any DiaNN CLI is already present.
 
+The Admin-generated native setup clones this repository to
+`C:\MSConnect2` (`/mnt/c/MSConnect2` in WSL). Native jobs run the local
+`nextflow/diann/main.nf`, `nextflow.config`, and
+`core/processing/diann_search.py` from that checkout. The server can remain in
+Docker; the processor adapts server pipeline paths such as `/opt/msconnect/...`
+to its local checkout. Keep the approved DIA-NN `versions.json`, raw files,
+references, and results on the shared mounts.
+
 To run a Windows install, add an approved entry to `versions.json` with its
 WSL path (for example `/mnt/c/Program Files/DIA-NN/DiaNN.exe`) and
 `"conda_env": null`, then select that version in the pipeline. Use the

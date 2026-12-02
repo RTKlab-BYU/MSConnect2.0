@@ -211,6 +211,10 @@ class ApiPermissionTests(TestCase):
         self.assertIn("file_mode=0660,rw", setup_script)
         self.assertIn("discover --env-file", setup_script)
         self.assertIn("install-windows-diann.ps1", setup_script)
+        self.assertIn(
+            "MSCONNECT_DIANN_NEXTFLOW_WORKFLOW=/mnt/c/MSConnect2/nextflow/diann/main.nf",
+            setup_script,
+        )
         installer_script = (Path(__file__).resolve().parents[1] / "ops" / "install-windows-diann.ps1").read_text()
         self.assertIn("649b064713b009d5cf8c6bc7f8052729c89cf635130bd1fd1e7e4acc139dcddf", installer_script)
         self.assertNotIn("docker info", setup_script)

@@ -94,6 +94,25 @@ def prepare_job_execution(job_payload: dict, *, results_root: Path) -> PreparedJ
         parameters,
         engine=parameters.get("required_engine") or parameters.get("adapter") or "",
     )
+    if (
+        os.environ.get("MSCONNECT_DIANN_RUNTIME", "").strip().lower() == "host"
+        and str(parameters.get("adapter") or parameters.get("required_engine") or "").strip().lower() in {"diann", "dia-nn"}
+        and str(parameters.get("execution_mode") or "").strip().lower() == "nextflow"
+    ):
+        workflow = Path(
+            os.environ.get("MSCONNECT_DIANN_NEXTFLOW_WORKFLOW")
+            or Path(__file__).resolve().parents[2] / "nextflow" / "diann" / "main.nf"
+        ).resolve()
+        helper = Path(__file__).resolve().parents[1] / "processing" / "diann_search.py"
+        parameters = {
+            **parameters,
+            "nextflow_workflow": str(workflow),
+            "nextflow_config": str(workflow.with_name("nextflow.config")),
+            "nextflow_version_catalog": os.environ.get("MSCONNECT_DIANN_VERSION_CATALOG")
+            or parameters.get("nextflow_version_catalog", ""),
+            "nextflow_profile": "local",
+            "cli_script": str(helper),
+        }
     raw_file_path = _select_input_path(raw_file=raw_file, parameters=parameters)
     results_dir = (results_root / "jobs" / str(job_payload["id"])).resolve()
     results_dir.mkdir(parents=True, exist_ok=True)

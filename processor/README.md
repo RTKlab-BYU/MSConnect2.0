@@ -9,7 +9,8 @@ log, and workflow manifest as job artifacts.
 ## Runtime layout
 
 - Windows hosts WSL2 and the installed DiaNN executables.
-- WSL2 runs Python, the MSConnect agent, Java/Nextflow, and the workflow helper.
+- WSL2 runs Python, the MSConnect agent, Java/Nextflow, and the workflow helper
+  from the local `C:\MSConnect2` checkout (`/mnt/c/MSConnect2` in WSL).
 - The raw, results, and shared-reference mounts must use the same paths the
   server uses. Inputs and references are read from those shared mounts; results
   are written beneath `RESULTS_ROOT/jobs/<job-id>` so the server can import
@@ -17,6 +18,10 @@ log, and workflow manifest as job artifacts.
 - Set `MSCONNECT_DIANN_RUNTIME=host`. Each heartbeat reports all detected
   Windows DiaNN versions and executable paths. Server job assignment accepts a
   requested version when the processor reports that version.
+- Native DIA-NN jobs use the workflow and `diann_search.py` helper from that
+  local checkout, even when the server pipeline contains Docker paths such as
+  `/opt/msconnect/...`. The approved version catalog and raw, reference, and
+  results files remain on the shared mounts.
 - Inventory scanning reads executable metadata; it does not launch additional
   DiaNN GUI processes. The scheduled processor task starts PowerShell hidden,
   so it does not leave a terminal window over the operator's desktop.
@@ -35,9 +40,11 @@ log, and workflow manifest as job artifacts.
    Mount the server raw, results, and shared-reference shares at stable WSL
    paths. Keep SMB credentials in a protected WSL credentials file, not in the
    processor env file.
-3. Copy [`processor.env.example`](processor.env.example) to a private `.env`
-   file. Set the API URL, per-node token/name, Python path, and actual mount
-   paths. Install the repository at the configured `WslProjectDir`.
+3. The generated Admin setup clones the repository to `C:\MSConnect2` and
+   writes a private WSL env file under `~/.config/msconnect/`. It sets the API
+   URL, per-node token/name, Python path, local workflow path, shared catalog,
+   and actual mount paths. Keep the SMB password in the root-only CIFS
+   credentials file, not the processor env file.
 4. Add approved Windows executable entries to the shared `versions.json`. Use
    the WSL path to each executable and set `conda_env` to `null`. Configure a
    DIA-NN Nextflow pipeline with that catalog, the `local` profile, and the
