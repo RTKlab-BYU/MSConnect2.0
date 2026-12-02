@@ -66,13 +66,6 @@ def run_agent_checks(*, role: str, engine: str = "", write_test: bool = False):
         "healthz": _http_check(_site_url(base_url, "/healthz/")),
         "agent_ping": _agent_ping_check(base_url=base_url, token=token, role=role),
     }
-    if role == "watcher":
-        checks["incoming_raw_root"] = _path_check(settings.INCOMING_RAW_ROOT, require_read=True)
-        checks["raw_file_storage_root"] = _path_check(
-            settings.RAW_FILE_STORAGE_ROOT,
-            require_read=True,
-            write_test=write_test,
-        )
     if role == "processor":
         checks["results_root"] = _path_check(
             settings.RESULTS_ROOT,

@@ -188,7 +188,6 @@ class ApiPermissionTests(TestCase):
                 "role": "watcher",
                 "name": "watcher-computer-test",
                 "ms_instrument": instrument.id,
-                "source_root": "/acquisition/output",
                 "spool_root": "/var/lib/msconnect/spool",
                 "api_url": "http://10.55.69.67:8083",
             },

@@ -2461,9 +2461,7 @@ class AgentProvisioningView(APIView):
             instrument = get_object_or_404(Instrument, pk=instrument_id, active=True)
             if instrument.instrument_type not in ("ms", "lcms"):
                 raise ValidationError({"ms_instrument": "The selected instrument must be an MS or LC-MS instrument."})
-            source_root = str(request.data.get("source_root") or "").strip()
-            if not source_root:
-                raise ValidationError({"source_root": "Set the acquisition source folder on the MS computer."})
+            source_root = ""
             label = f"agent:{slugify(name)}"
             if label == "agent:":
                 raise ValidationError({"name": "Name must contain at least one letter or number."})
@@ -2748,6 +2746,7 @@ class AgentConfigView(AgentApiView):
                 "project_id": route.project_id,
                 "project_code": route.project.code,
                 "source_prefix": route.source_prefix,
+                "source_path": ((route.worklist.metadata or {}).get("generator_metadata") or {}).get("acquisition_output_path", "") if route.worklist_id else "",
                 "spool_folder": route.spool_folder,
                 "mode": route.mode,
                 "status": route.status,
@@ -5246,7 +5245,12 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 raise ValidationError({"generator_metadata": "Provide valid JSON metadata."}) from exc
         if not isinstance(generator_metadata, dict):
             raise ValidationError({"generator_metadata": "Generator metadata must be a JSON object."})
+        acquisition_output_path = str(generator_metadata.get("acquisition_output_path") or "").strip()
+        if acquisition_output_path and ("\n" in acquisition_output_path or "\r" in acquisition_output_path or not re.match(r"^(?:[A-Za-z]:[\\/]|/)", acquisition_output_path)):
+            raise ValidationError({"generator_metadata": {"acquisition_output_path": "Enter an absolute Windows or Linux acquisition folder."}})
         generator_request = bool(generator_metadata or request.data.get("instrument_configuration"))
+        if generator_metadata.get("source") == "worklist_generator" and not acquisition_output_path:
+            raise ValidationError({"generator_metadata": {"acquisition_output_path": "Set the instrument output folder for this worklist."}})
         safe_name = Path(workbook.name).name
         requested_worklist_name = str(request.data.get("worklist_name") or "generated-worklist")
         relative_output_directory = Path("generated-worklists") / str(project.id)
