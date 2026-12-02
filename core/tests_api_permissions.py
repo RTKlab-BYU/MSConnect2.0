@@ -130,6 +130,7 @@ class ApiPermissionTests(TestCase):
         )
         self.assertEqual(created.status_code, 201, created.data)
         setup_script = created.data["instructions"]["install_and_check"]
+        self.assertIn("http://testserver/api", setup_script)
         self.assertIn("for attempt in {0..12}; do", setup_script)
         self.assertIn("sleep 5", setup_script)
         self.assertIn("within 60 seconds", setup_script)
@@ -189,10 +190,16 @@ class ApiPermissionTests(TestCase):
                 "ms_instrument": instrument.id,
                 "source_root": "/acquisition/output",
                 "spool_root": "/var/lib/msconnect/spool",
+                "api_url": "http://10.55.69.67:8083",
             },
             format="json",
         )
         self.assertEqual(created.status_code, 201, created.data)
+        setup_script = created.data["instructions"]["install_and_check"]
+        self.assertIn('"http://10.55.69.67:8083/api"', setup_script)
+        self.assertNotIn("MSCONNECT_ACQUISITION_SOURCE_ROOT", setup_script)
+        self.assertNotIn("MSCONNECT_ALLOWED_SOURCE_ROOTS", setup_script)
+        self.assertIn("watcher-read-probe.txt", setup_script)
         token = created.data["token"]
         agent = AcquisitionAgent.objects.get(name="watcher-computer-test")
         self.assertEqual(agent.agent_token_hash, hash_agent_token(token))

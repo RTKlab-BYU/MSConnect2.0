@@ -2585,13 +2585,14 @@ py -3.12 -m venv .venv
 .\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt
 $env:MSCONNECT_API_BASE_URL = "{api_url}"
 $env:MSCONNECT_AGENT_NAME = "{name}"
-$env:MSCONNECT_ACQUISITION_SOURCE_ROOT = "{source_root}"
-$env:MSCONNECT_ALLOWED_SOURCE_ROOTS = "{source_root}"
 $env:MSCONNECT_SPOOL_ROOT = "{spool_root}"
 $env:MSCONNECT_AGENT_STATE_DB = "C:\\MSConnect2\\data\\agent-state.sqlite3"
 New-Item -ItemType Directory -Force C:\\MSConnect2\\data | Out-Null
-if (-not (Test-Path $env:MSCONNECT_ACQUISITION_SOURCE_ROOT)) {{ throw "Acquisition source root is unavailable." }}
 New-Item -ItemType Directory -Force $env:MSCONNECT_SPOOL_ROOT | Out-Null
+Set-Content -Path C:\\MSConnect2\\watcher-read-probe.txt -Value "MSConnect watcher read probe passed" -Encoding utf8
+$probe = Get-Content C:\\MSConnect2\\watcher-read-probe.txt -Raw
+if ($probe -notmatch "MSConnect watcher read probe passed") {{ throw "Watcher cannot read its MSConnect2 folder." }}
+Write-Host "Local read probe passed: $($probe.Trim())"
 Write-Host "Setup is ready. Copy the one-time key from MSConnect and paste it at the hidden prompt."
 $secureKey = Read-Host "Paste the one-time Watcher key" -AsSecureString
 $keyPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)

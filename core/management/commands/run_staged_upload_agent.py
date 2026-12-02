@@ -157,9 +157,10 @@ class Command(BaseCommand):
     def _validate_root(root):
         if not root.exists() or not root.is_dir():
             raise CommandError(f"Approved acquisition source root does not exist: {root}")
-        allowed = [Path(item) for item in settings.MSCONNECT_ALLOWED_SOURCE_ROOTS if item]
-        if allowed and not any(root.resolve() == item.resolve() or root.resolve().is_relative_to(item.resolve()) for item in allowed if item.exists()):
-            raise CommandError(f"Acquisition source root is outside MSCONNECT_ALLOWED_SOURCE_ROOTS: {root}")
+        try:
+            next(root.iterdir(), None)
+        except OSError as exc:
+            raise CommandError(f"Server-designated acquisition folder is not readable by this account: {root}: {exc}") from exc
 
     @staticmethod
     def _safe_join(base, relative):
