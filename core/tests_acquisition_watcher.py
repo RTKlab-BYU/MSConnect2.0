@@ -206,6 +206,59 @@ class AcquisitionWatcherRoutingTests(TestCase):
 
 
 class AcquisitionWatcherSpoolTests(TestCase):
+    def test_rootless_heartbeat_reports_route_paths_and_null_global_root(self):
+        class FakeClient:
+            def __init__(self):
+                self.validation = None
+                self.heartbeat_payload = None
+
+            def report_config_validation(self, validation):
+                self.validation = validation
+
+            def heartbeat(self, **payload):
+                self.heartbeat_payload = payload
+
+        with TemporaryDirectory() as root, TemporaryDirectory() as health_dir:
+            source = Path(root)
+            client = FakeClient()
+            config = {
+                "config_version": 4,
+                "routes": [{"id": 10, "name": "test-route", "status": "active", "source_path": str(source)}],
+            }
+
+            with override_settings(MSCONNECT_AGENT_HEALTH_DIR=health_dir):
+                Command._heartbeat(client, "test-watcher", 0, config, None)
+
+            self.assertTrue(client.validation["ok"])
+            self.assertEqual(client.validation["routes"][0]["path"], str(source))
+            self.assertEqual(client.heartbeat_payload["settings"]["source_root"], None)
+
+    def test_rootless_heartbeat_reports_missing_route_path_without_raising(self):
+        class FakeClient:
+            def __init__(self):
+                self.validation = None
+
+            def report_config_validation(self, validation):
+                self.validation = validation
+
+            def heartbeat(self, **_payload):
+                pass
+
+        with TemporaryDirectory() as health_dir:
+            missing = Path(health_dir) / "missing-worklist-folder"
+            client = FakeClient()
+            config = {
+                "config_version": 4,
+                "routes": [{"id": 11, "name": "missing-route", "status": "active", "source_path": str(missing)}],
+            }
+
+            with override_settings(MSCONNECT_AGENT_HEALTH_DIR=health_dir):
+                Command._heartbeat(client, "test-watcher", 0, config, None)
+
+            self.assertFalse(client.validation["ok"])
+            self.assertEqual(client.validation["routes"][0]["path"], str(missing))
+            self.assertIn("not readable", client.validation["routes"][0]["error"])
+
     def test_discovery_enforces_configured_extensions_and_bruker_directory_allowance(self):
         with TemporaryDirectory() as root:
             root = Path(root)
