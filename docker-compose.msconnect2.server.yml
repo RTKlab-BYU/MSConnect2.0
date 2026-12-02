@@ -2,7 +2,10 @@ services:
   web:
     image: ${MSCONNECT_IMAGE:-msconnect:local}
     restart: unless-stopped
-    build: .
+    build:
+      context: .
+      args:
+        MSCONNECT_INSTANCE_PROFILE: ${MSCONNECT_INSTANCE_PROFILE:-kelly}
     env_file:
       - .env
     environment:
@@ -40,7 +43,10 @@ services:
   watcher:
     image: ${MSCONNECT_IMAGE:-msconnect:local}
     restart: unless-stopped
-    build: .
+    build:
+      context: .
+      args:
+        MSCONNECT_INSTANCE_PROFILE: ${MSCONNECT_INSTANCE_PROFILE:-kelly}
     command: >
       sh -c "python manage.py run_watcher_agent --match-run-by-name"
     env_file:
@@ -234,7 +240,10 @@ services:
   archive-worker:
     image: ${MSCONNECT_IMAGE:-msconnect:local}
     restart: unless-stopped
-    build: .
+    build:
+      context: .
+      args:
+        MSCONNECT_INSTANCE_PROFILE: ${MSCONNECT_INSTANCE_PROFILE:-kelly}
     command: >
       sh -c "python manage.py archive_raw_files --loop --interval ${ARCHIVE_WORKER_INTERVAL_SECONDS:-300}"
     env_file:
