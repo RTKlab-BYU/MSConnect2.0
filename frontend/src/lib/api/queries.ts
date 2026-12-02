@@ -44,6 +44,7 @@ import type {
   ProjectMemberDirectory,
   ProcessingPipeline,
   Project,
+  ProjectPortfolioOverview,
   ProjectQuickStartPayload,
   ProjectQuickStartResponse,
   ProjectResearcherStatus,
@@ -192,6 +193,10 @@ export function acceptInvitation(payload: { uid: string; token: string; password
 
 export function fetchProjects(params?: ListParams): Promise<Paginated<Project>> {
   return paginatedResource<Project>("/projects/", { ordering: "-updated_at", ...params });
+}
+
+export function fetchProjectPortfolio(): Promise<ProjectPortfolioOverview> {
+  return getResource<ProjectPortfolioOverview>("/projects/portfolio/");
 }
 
 export function fetchAnalysisPresets(params?: ListParams): Promise<Paginated<AnalysisPreset>> {

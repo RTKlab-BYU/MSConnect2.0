@@ -145,7 +145,15 @@ from .models import (
     WorklistEntry,
     WorklistStatus,
 )
-from .permissions import AgentRolePermission, RoleScopedWritePermission, accessible_project_ids, active_lab_ids, is_admin, user_role
+from .permissions import (
+    AgentRolePermission,
+    RoleScopedWritePermission,
+    accessible_project_ids,
+    active_lab_ids,
+    is_admin,
+    is_portfolio_reviewer,
+    user_role,
+)
 
 User = get_user_model()
 
@@ -1517,12 +1525,29 @@ def _resolve_managed_read_path(path_value: str) -> Path:
 def _managed_file_response(path_value: str, *, filename: str | None = None) -> FileResponse:
     path = _resolve_managed_read_path(path_value)
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    download_name = _clean_download_filename(filename or path.name)
     return FileResponse(
         path.open("rb"),
         as_attachment=True,
-        filename=filename or path.name,
+        filename=download_name,
         content_type=content_type,
     )
+
+
+def _clean_download_filename(value: str) -> str:
+    """Return a short basename without storage checksum/UUID prefixes."""
+    filename = re.split(r"[/\\]", str(value or ""))[-1].strip()
+    while True:
+        cleaned = re.sub(
+            r"^(?:[0-9a-f]{64}|[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[_-]",
+            "",
+            filename,
+            flags=re.IGNORECASE,
+        )
+        if cleaned == filename:
+            break
+        filename = cleaned
+    return filename or "download"
 
 
 def _load_spectrum_index(raw_file: RawFile) -> tuple[RawFileDerivative | None, dict]:
@@ -3629,6 +3654,8 @@ class AuthenticatedModelViewSet(viewsets.ModelViewSet):
             return base_queryset
 
         if self.scope_project_lookup:
+            if is_portfolio_reviewer(user) and self.request.method in permissions.SAFE_METHODS:
+                return base_queryset
             project_ids = accessible_project_ids(user)
             if not project_ids:
                 return base_queryset.none()
@@ -5424,6 +5451,9 @@ class ProjectViewSet(AuthenticatedModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.action == "list" and is_portfolio_reviewer(self.request.user) and not is_admin(self.request.user):
+            project_ids = accessible_project_ids(self.request.user)
+            queryset = queryset.filter(pk__in=project_ids)
         status_filter = self.request.query_params.get("status")
         if status_filter:
             queryset = queryset.filter(status=status_filter)
@@ -5431,6 +5461,68 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         if lab_filter:
             queryset = queryset.filter(lab_id=lab_filter)
         return queryset
+
+    @action(detail=False, methods=["get"], url_path="portfolio")
+    def portfolio(self, request):
+        if not is_admin(request.user) and not is_portfolio_reviewer(request.user):
+            raise PermissionDenied("The project portfolio is available to admins and PI reviewers.")
+
+        active_job_statuses = (
+            ProcessingStatus.QUEUED,
+            ProcessingStatus.ASSIGNED,
+            ProcessingStatus.RUNNING,
+            ProcessingStatus.RETRYING,
+        )
+        projects = list(
+            Project.objects.select_related("lab", "pi")
+            .annotate(
+                run_count=Count("experiments__samples__runs", distinct=True),
+                uploaded_file_count=Count("experiments__samples__runs__raw_files", distinct=True),
+                processed_run_count=Count(
+                    "experiments__samples__runs",
+                    filter=Q(experiments__samples__runs__processing_jobs__status=ProcessingStatus.COMPLETE),
+                    distinct=True,
+                ),
+                active_job_count=Count(
+                    "experiments__samples__runs__processing_jobs",
+                    filter=Q(experiments__samples__runs__processing_jobs__status__in=active_job_statuses),
+                    distinct=True,
+                ),
+                failed_job_count=Count(
+                    "experiments__samples__runs__processing_jobs",
+                    filter=Q(experiments__samples__runs__processing_jobs__status=ProcessingStatus.FAILED),
+                    distinct=True,
+                ),
+            )
+            .order_by("lab__name", "code", "id")
+        )
+        results = [
+            {
+                "id": project.id,
+                "code": project.code,
+                "title": project.title,
+                "status": project.status,
+                "lab_name": project.lab.name,
+                "pi_name": project.pi.get_full_name() or project.pi.username,
+                "run_count": project.run_count,
+                "uploaded_file_count": project.uploaded_file_count,
+                "processed_run_count": project.processed_run_count,
+                "active_job_count": project.active_job_count,
+                "failed_job_count": project.failed_job_count,
+                "updated_at": project.updated_at,
+            }
+            for project in projects
+        ]
+        return Response(
+            {
+                "project_count": len(results),
+                "run_count": sum(item["run_count"] for item in results),
+                "uploaded_file_count": sum(item["uploaded_file_count"] for item in results),
+                "active_job_count": sum(item["active_job_count"] for item in results),
+                "failed_job_count": sum(item["failed_job_count"] for item in results),
+                "results": results,
+            }
+        )
 
     def check_object_permissions(self, request, obj):
         super().check_object_permissions(request, obj)

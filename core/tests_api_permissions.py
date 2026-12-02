@@ -566,9 +566,9 @@ class ApiPermissionTests(TestCase):
             experiment = Experiment.objects.create(project=self.project_a, name="Download test")
             sample = Sample.objects.create(experiment=experiment, name="Sample download")
             run = Run.objects.create(sample=sample, run_name="Download run")
-            raw_path = raw_root / "download.raw"
-            derivative_path = results_root / "download.mzML"
-            artifact_path = results_root / "download-report.tsv"
+            raw_path = raw_root / f"{'a' * 64}_download.raw"
+            derivative_path = results_root / f"{'b' * 64}_download.mzML"
+            artifact_path = results_root / "12345678-1234-1234-1234-123456789abc_download-report.tsv"
             raw_path.write_bytes(b"raw")
             derivative_path.write_bytes(b"mzml")
             artifact_path.write_bytes(b"report")
@@ -602,15 +602,18 @@ class ApiPermissionTests(TestCase):
                 MEDIA_ROOT=str(media_root),
             ):
                 self.client.force_authenticate(user=self.researcher)
-                for endpoint, expected in (
-                    (f"/api/raw-files/{raw_file.id}/download/", b"raw"),
-                    (f"/api/raw-file-derivatives/{derivative.id}/download/", b"mzml"),
-                    (f"/api/processing-job-artifacts/{artifact.id}/download/", b"report"),
+                for endpoint, expected, expected_filename in (
+                    (f"/api/raw-files/{raw_file.id}/download/", b"raw", "download.raw"),
+                    (f"/api/raw-file-derivatives/{derivative.id}/download/", b"mzml", "download.mzML"),
+                    (f"/api/processing-job-artifacts/{artifact.id}/download/", b"report", "download-report.tsv"),
                 ):
                     response = self.client.get(endpoint)
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(b"".join(response.streaming_content), expected)
                     self.assertNotIn("file://", response.get("Content-Disposition", ""))
+                    self.assertIn(expected_filename, response.get("Content-Disposition", ""))
+                    self.assertNotIn("a" * 64, response.get("Content-Disposition", ""))
+                    self.assertNotIn("b" * 64, response.get("Content-Disposition", ""))
 
                 self.client.force_authenticate(user=self.external)
                 self.assertEqual(self.client.get(f"/api/raw-files/{raw_file.id}/download/").status_code, 404)
@@ -706,6 +709,43 @@ class ApiPermissionTests(TestCase):
         self.assertEqual(overview_response.status_code, 200)
         self.assertEqual(overview_response.data["total"], 1)
         self.assertEqual(overview_response.data["active"], 1)
+
+    def test_pi_has_read_only_cross_project_portfolio_without_admin_access(self):
+        experiment = Experiment.objects.create(project=self.project_b, name="Reviewer portfolio", created_by=self.external)
+        sample = Sample.objects.create(experiment=experiment, name="Shared sample")
+        run = Run.objects.create(sample=sample, run_name="Shared run")
+        raw_file = RawFile.objects.create(
+            run=run,
+            source_path="/incoming/shared.raw",
+            storage_path="/data/raw/shared.raw",
+            filename="shared.raw",
+            checksum_sha256="7" * 64,
+            size_bytes=100,
+            status="imported",
+        )
+        pipeline = ProcessingPipeline.objects.create(name="DIA-NN reviewer", version="2.7", parameters={"adapter": "diann"})
+        ProcessingJob.objects.create(run=run, raw_file=raw_file, pipeline=pipeline, status=ProcessingStatus.COMPLETE)
+
+        self.client.force_authenticate(user=self.pi_user)
+        portfolio_response = self.client.get("/api/projects/portfolio/")
+        project_response = self.client.get(f"/api/projects/{self.project_b.id}/researcher-status/")
+        update_response = self.client.patch(
+            f"/api/projects/{self.project_b.id}/",
+            {"title": "Reviewer changed title"},
+            format="json",
+        )
+        system_response = self.client.get("/api/system-health/")
+
+        self.assertEqual(portfolio_response.status_code, 200, portfolio_response.data)
+        self.assertEqual(portfolio_response.data["project_count"], 2)
+        shared_project = next(item for item in portfolio_response.data["results"] if item["id"] == self.project_b.id)
+        self.assertEqual(shared_project["run_count"], 1)
+        self.assertEqual(shared_project["uploaded_file_count"], 1)
+        self.assertEqual(shared_project["processed_run_count"], 1)
+        self.assertEqual(project_response.status_code, 200, project_response.data)
+        self.assertEqual(project_response.data["project"]["id"], self.project_b.id)
+        self.assertEqual(update_response.status_code, 404)
+        self.assertEqual(system_response.status_code, 403)
 
     def test_quick_start_creates_project_and_default_experiment(self):
         self.client.force_authenticate(user=self.researcher)
