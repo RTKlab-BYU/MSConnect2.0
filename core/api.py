@@ -2445,6 +2445,15 @@ class AgentProvisioningView(APIView):
 
         token = issue_agent_token()
         token_hash = hash_agent_token(token)
+        api_url = str(request.data.get("api_url") or "").strip()
+        if api_url:
+            from urllib.parse import urlparse
+            parsed_api_url = urlparse(api_url)
+            if parsed_api_url.scheme not in {"http", "https"} or not parsed_api_url.netloc or parsed_api_url.username or parsed_api_url.password or parsed_api_url.query or parsed_api_url.fragment:
+                raise ValidationError({"api_url": "Enter a reachable HTTP(S) server address without credentials, query, or fragment."})
+            api_url = api_url.rstrip("/")
+            if not api_url.endswith("/api"):
+                api_url += "/api"
         if role == "watcher":
             instrument_id = request.data.get("ms_instrument")
             if not instrument_id:
@@ -2480,6 +2489,7 @@ class AgentProvisioningView(APIView):
                     request, role=role, name=name, token=token,
                     source_root=agent.source_root,
                     spool_root=str(request.data.get("spool_root") or "C:\\MSConnect2\\spool"),
+                    api_url=api_url,
                 ),
             }
         else:
@@ -2515,6 +2525,7 @@ class AgentProvisioningView(APIView):
                 "instructions": _agent_setup_instructions(
                     request, role=role, name=name, token=token, engine=engine,
                     storage_roots=storage_roots,
+                    api_url=api_url,
                 ),
             }
         return Response(payload, status=status.HTTP_201_CREATED)
@@ -2560,9 +2571,9 @@ def _require_agent_admin(user):
         raise PermissionDenied("Only a system administrator can provision machine agents.")
 
 
-def _agent_setup_instructions(request, *, role, name, token, engine="", source_root="", spool_root="", storage_roots=None):
+def _agent_setup_instructions(request, *, role, name, token, engine="", source_root="", spool_root="", storage_roots=None, api_url=""):
     base = request.build_absolute_uri("/").rstrip("/")
-    api_url = f"{base}/api"
+    api_url = api_url or f"{base}/api"
     repo = "https://github.com/RTKlab-BYU/MSConnect2.0.git"
     if role == "watcher":
         setup = f'''# Run from PowerShell on the MS acquisition computer.
@@ -2574,13 +2585,14 @@ py -3.12 -m venv .venv
 .\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt
 $env:MSCONNECT_API_BASE_URL = "{api_url}"
 $env:MSCONNECT_AGENT_NAME = "{name}"
-$env:MSCONNECT_ACQUISITION_SOURCE_ROOT = "{source_root}"
-$env:MSCONNECT_ALLOWED_SOURCE_ROOTS = "{source_root}"
 $env:MSCONNECT_SPOOL_ROOT = "{spool_root}"
 $env:MSCONNECT_AGENT_STATE_DB = "C:\\MSConnect2\\data\\agent-state.sqlite3"
 New-Item -ItemType Directory -Force C:\\MSConnect2\\data | Out-Null
-if (-not (Test-Path $env:MSCONNECT_ACQUISITION_SOURCE_ROOT)) {{ throw "Acquisition source root is unavailable." }}
 New-Item -ItemType Directory -Force $env:MSCONNECT_SPOOL_ROOT | Out-Null
+Set-Content -Path C:\\MSConnect2\\watcher-read-probe.txt -Value "MSConnect watcher read probe passed" -Encoding utf8
+$probe = Get-Content C:\\MSConnect2\\watcher-read-probe.txt -Raw
+if ($probe -notmatch "MSConnect watcher read probe passed") {{ throw "Watcher cannot read its MSConnect2 folder." }}
+Write-Host "Local read probe passed: $($probe.Trim())"
 Write-Host "Setup is ready. Copy the one-time key from MSConnect and paste it at the hidden prompt."
 $secureKey = Read-Host "Paste the one-time Watcher key" -AsSecureString
 $keyPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
@@ -2757,6 +2769,7 @@ class AgentConfigView(AgentApiView):
             "proposed_source_root": agent.proposed_source_root,
             "source_root_status": agent.source_root_status,
             "routes": route_payloads,
+            "allowed_acquisition_extensions": _allowed_acquisition_extensions(),
         })
 
     def post(self, request):
@@ -4510,10 +4523,35 @@ class DeploymentSettingsView(APIView):
         if not is_admin(request.user):
             raise PermissionDenied("Only admins can edit deployment settings.")
         deployment_setting = _deployment_setting()
-        serializer = DeploymentSettingsSerializer(deployment_setting, data=request.data, partial=True)
+        payload = request.data.copy()
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict) and "allowed_acquisition_extensions" in metadata:
+            extensions = metadata["allowed_acquisition_extensions"]
+            if not isinstance(extensions, list):
+                raise ValidationError({"allowed_acquisition_extensions": "Provide a list of extensions."})
+            normalized = []
+            for value in extensions:
+                item = str(value).strip().lower()
+                if item and not item.startswith("."):
+                    item = f".{item}"
+                if not item or len(item) > 20 or not item[1:].isalnum():
+                    raise ValidationError({"allowed_acquisition_extensions": f"Invalid extension: {value}"})
+                if item not in normalized:
+                    normalized.append(item)
+            metadata["allowed_acquisition_extensions"] = normalized
+        serializer = DeploymentSettingsSerializer(deployment_setting, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)
+
+
+DEFAULT_ACQUISITION_EXTENSIONS = [".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d"]
+
+
+def _allowed_acquisition_extensions():
+    metadata = _deployment_setting().metadata or {}
+    configured = metadata.get("allowed_acquisition_extensions")
+    return configured if isinstance(configured, list) and configured else DEFAULT_ACQUISITION_EXTENSIONS
 
 
 class DeploymentReleaseAuditView(APIView):
@@ -7014,6 +7052,11 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
         ).name
         incoming_metadata = _ensure_dict(request.data.get("metadata"), field_name="metadata")
         watcher_label = getattr(request.user, "token_label", "") if getattr(request.user, "agent_role", None) == "watcher" else ""
+        if watcher_label:
+            allowed = {str(ext).lower() for ext in _allowed_acquisition_extensions()}
+            extension = Path(filename).suffix.lower()
+            if extension not in allowed:
+                raise ValidationError({"filename": "This acquisition extension is not enabled by the site administrator."})
         run_id = request.data.get("run") or None
         staged_route = None
         if watcher_label and incoming_metadata.get("importer") == "staged_upload_agent":

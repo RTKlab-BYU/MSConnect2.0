@@ -34,6 +34,7 @@ export default function AdminGlobalSettingsPage() {
   const [primaryLabName, setPrimaryLabName] = useState("");
   const [recipients, setRecipients] = useState("");
   const [cooldown, setCooldown] = useState("3600");
+  const [acquisitionExtensions, setAcquisitionExtensions] = useState(".raw, .mzML, .mzXML, .wiff, .scan, .d");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -48,6 +49,8 @@ export default function AdminGlobalSettingsPage() {
     const storedTags = objectValue(storedDiann.performance_tags ?? storedMetadata.diann_performance_tags);
     const storedNotifications = objectValue(storedMetadata.notifications);
     const storedIdentity = objectValue(storedMetadata.instance_identity);
+    const storedExtensions = storedMetadata.allowed_acquisition_extensions;
+    setAcquisitionExtensions(Array.isArray(storedExtensions) ? storedExtensions.join(", ") : ".raw, .mzML, .mzXML, .wiff, .scan, .d");
     setThreads(storedTags.threads === undefined ? "" : String(storedTags.threads));
     setTempPath(storedTags.temp === undefined ? "" : String(storedTags.temp));
     setPrtcPipeline(deployment?.prtc_skyline_pipeline ? String(deployment.prtc_skyline_pipeline) : "");
@@ -66,6 +69,7 @@ export default function AdminGlobalSettingsPage() {
         diann: { ...diann, performance_tags: { threads: threads.trim() || undefined, temp: tempPath.trim() || undefined } },
         instance_identity: { ...objectValue(metadata.instance_identity), primary_lab_name: primaryLabName.trim() },
         notifications: { recipients: recipients.split(",").map((email) => email.trim()).filter(Boolean), cooldown_seconds: Number(cooldown) || 3600 },
+        allowed_acquisition_extensions: acquisitionExtensions.split(",").map((extension) => extension.trim().toLowerCase()).filter(Boolean),
       },
     }),
     onSuccess: async () => {
@@ -134,6 +138,7 @@ export default function AdminGlobalSettingsPage() {
           <Field label="Default targeted Skyline pipeline"><PipelineSelect name="default_targeted_pipeline" value={targetedPipeline} onChange={setTargetedPipeline} pipelines={pipelines} /></Field>
           <Field label="Notification recipients (comma-separated)"><Input name="global_notification_recipients" type="text" autoComplete="off" spellCheck={false} value={recipients} onChange={(event) => setRecipients(event.target.value)} placeholder="ops@example.org, pi@example.org" /></Field>
           <Field label="Notification cooldown (seconds)"><Input name="global_notification_cooldown" type="number" min="0" inputMode="numeric" value={cooldown} onChange={(event) => setCooldown(event.target.value)} /></Field>
+          <Field label="Allowed mass spectrometry extensions (comma-separated)"><Input name="allowed_acquisition_extensions" value={acquisitionExtensions} onChange={(event) => setAcquisitionExtensions(event.target.value)} placeholder=".raw, .mzML, .d" /></Field>
           <div className="flex flex-wrap items-end gap-2 md:col-span-2">
             <Button variant="secondary" onClick={() => testMutation.mutate()} disabled={testMutation.isPending}>{testMutation.isPending ? "Sending test…" : "Send test email"}</Button>
             <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save global settings"}</Button>

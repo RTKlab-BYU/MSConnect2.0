@@ -20,6 +20,7 @@ export default function AgentProvisioningPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [role, setRole] = useState<"watcher" | "processor">("watcher");
   const [name, setName] = useState("");
+  const [apiUrl, setApiUrl] = useState(`${window.location.origin}/api`);
   const [engine, setEngine] = useState("diann");
   const [instrumentId, setInstrumentId] = useState("");
   const [sourceRoot, setSourceRoot] = useState("C:\\MSData\\VendorOutput");
@@ -34,8 +35,8 @@ export default function AgentProvisioningPage() {
   const instruments = (instrumentsQuery.data?.results ?? []).filter((item) => item.active && ["ms", "lcms"].includes(item.instrument_type));
   const createMutation = useMutation({
     mutationFn: () => createProvisionedAgent(role === "watcher"
-      ? { role, name: name.trim(), ms_instrument: Number(instrumentId), source_root: sourceRoot.trim(), spool_root: "C:\\MSConnect2\\spool" }
-      : { role, name: name.trim(), engine, raw_root: rawRoot.trim(), results_root: resultsRoot.trim(), shared_root: sharedRoot.trim() }),
+      ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), source_root: sourceRoot.trim(), spool_root: "C:\\MSConnect2\\spool" }
+      : { role, name: name.trim(), api_url: apiUrl.trim(), engine, raw_root: rawRoot.trim(), results_root: resultsRoot.trim(), shared_root: sharedRoot.trim() }),
     onSuccess: (value) => { setCreated(value); void agentsQuery.refetch(); },
   });
   const deleteMutation = useMutation({
@@ -77,6 +78,7 @@ export default function AgentProvisioningPage() {
         <div className="grid gap-3 md:grid-cols-2">
           <label className="grid gap-1 text-sm font-medium">Computer type<select className="h-10 rounded-md border border-input bg-background px-3" value={role} onChange={(event) => setRole(event.target.value as "watcher" | "processor")}><option value="watcher">Watcher · instrument data intake</option><option value="processor">Processor · analysis compute</option></select></label>
           <label className="grid gap-1 text-sm font-medium">Computer name<Input value={name} onChange={(event) => setName(event.target.value)} placeholder={role === "watcher" ? "ms-acquisition-01" : "diann-wsl-01"} autoComplete="off" /></label>
+          <label className="grid gap-1 text-sm font-medium md:col-span-2">MSConnect server API address<Input value={apiUrl} onChange={(event) => setApiUrl(event.target.value)} placeholder="https://msconnect.example.org/api" autoComplete="url" /><span className="text-xs font-normal text-muted-foreground">Defaults to this page’s address. Override it when the node needs a different reachable address, such as http://10.55.69.67:8083/api.</span></label>
           {role === "watcher" ? <>
             <label className="grid gap-1 text-sm font-medium">Assigned MS instrument<select className="h-10 rounded-md border border-input bg-background px-3" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value="">Select an instrument</option>{instruments.map((item) => <option key={item.id} value={item.id}>{item.nickname} · {item.manufacturer} {item.model}</option>)}</select></label>
             <label className="grid gap-1 text-sm font-medium">Acquisition folder on that computer<Input value={sourceRoot} onChange={(event) => setSourceRoot(event.target.value)} placeholder="C:\\MSData\\VendorOutput" /></label>

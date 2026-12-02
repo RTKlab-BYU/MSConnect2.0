@@ -51,7 +51,9 @@ class Command(BaseCommand):
         stable = {}
 
         while True:
-            candidates = self._discover(source)
+            config = client.get_config()
+            extensions = config.get("allowed_acquisition_extensions") or (".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d")
+            candidates = self._discover(source, allowed_extensions=extensions)
             keys = {str(path.resolve()) for path in candidates}
             stable = {key: value for key, value in stable.items() if key in keys}
             seen = {key: value for key, value in seen.items() if key in keys}
@@ -81,14 +83,15 @@ class Command(BaseCommand):
             time.sleep(max(1, int(options["interval"])))
 
     @staticmethod
-    def _discover(source: Path):
+    def _discover(source: Path, allowed_extensions=(".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d")):
+        suffixes = {str(ext).lower() if str(ext).startswith(".") else f".{str(ext).lower()}" for ext in allowed_extensions}
         if source.is_file() or source.suffix.lower() == ".d":
-            return [source]
+            return [source] if source.suffix.lower() in suffixes else []
         paths = []
         for path in sorted(source.rglob("*")):
-            if path.is_file() and path.suffix.lower() in {".raw", ".mzml", ".mzxml", ".wiff", ".scan"}:
+            if path.is_file() and path.suffix.lower() in suffixes:
                 paths.append(path)
-            elif path.is_dir() and path.suffix.lower() == ".d":
+            elif path.is_dir() and path.suffix.lower() == ".d" and ".d" in suffixes:
                 paths.append(path)
         return paths
 
