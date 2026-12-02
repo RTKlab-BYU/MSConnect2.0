@@ -2445,6 +2445,15 @@ class AgentProvisioningView(APIView):
 
         token = issue_agent_token()
         token_hash = hash_agent_token(token)
+        api_url = str(request.data.get("api_url") or "").strip()
+        if api_url:
+            from urllib.parse import urlparse
+            parsed_api_url = urlparse(api_url)
+            if parsed_api_url.scheme not in {"http", "https"} or not parsed_api_url.netloc or parsed_api_url.username or parsed_api_url.password or parsed_api_url.query or parsed_api_url.fragment:
+                raise ValidationError({"api_url": "Enter a reachable HTTP(S) server address without credentials, query, or fragment."})
+            api_url = api_url.rstrip("/")
+            if not api_url.endswith("/api"):
+                api_url += "/api"
         if role == "watcher":
             instrument_id = request.data.get("ms_instrument")
             if not instrument_id:
@@ -2480,6 +2489,7 @@ class AgentProvisioningView(APIView):
                     request, role=role, name=name, token=token,
                     source_root=agent.source_root,
                     spool_root=str(request.data.get("spool_root") or "C:\\MSConnect2\\spool"),
+                    api_url=api_url,
                 ),
             }
         else:
@@ -2515,6 +2525,7 @@ class AgentProvisioningView(APIView):
                 "instructions": _agent_setup_instructions(
                     request, role=role, name=name, token=token, engine=engine,
                     storage_roots=storage_roots,
+                    api_url=api_url,
                 ),
             }
         return Response(payload, status=status.HTTP_201_CREATED)
@@ -2560,9 +2571,9 @@ def _require_agent_admin(user):
         raise PermissionDenied("Only a system administrator can provision machine agents.")
 
 
-def _agent_setup_instructions(request, *, role, name, token, engine="", source_root="", spool_root="", storage_roots=None):
+def _agent_setup_instructions(request, *, role, name, token, engine="", source_root="", spool_root="", storage_roots=None, api_url=""):
     base = request.build_absolute_uri("/").rstrip("/")
-    api_url = f"{base}/api"
+    api_url = api_url or f"{base}/api"
     repo = "https://github.com/RTKlab-BYU/MSConnect2.0.git"
     if role == "watcher":
         setup = f'''# Run from PowerShell on the MS acquisition computer.
