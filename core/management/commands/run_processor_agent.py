@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import platform
 import socket
 import subprocess
@@ -13,6 +14,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from core.agents.client import AgentApiClient, AgentApiError
 from core.agents.diagnostics import run_agent_checks, write_heartbeat_marker
+from core.agents.diann_inventory import discover_windows_diann_installations
 from core.agents.discovery import resolve_api_base_url
 from core.agents.processor import prepare_job_execution
 from core.agents.upgrade import run_upgrade_hook
@@ -449,6 +451,15 @@ class Command(BaseCommand):
             "execution_backend": settings.MSCONNECT_PROCESSOR_EXECUTION_BACKEND,
             **(metadata or {}),
         }
+        if (
+            node_type.lower() in {"diann", "dia-nn"}
+            and os.environ.get("MSCONNECT_DIANN_RUNTIME", "").strip().lower() == "host"
+        ):
+            installations = discover_windows_diann_installations()
+            heartbeat_metadata["diann_installations"] = installations
+            heartbeat_metadata["diann_available_versions"] = sorted(
+                {item["version"] for item in installations}
+            )
         if local_ip:
             heartbeat_metadata["ip_address"] = local_ip
         response = client.heartbeat(
@@ -467,6 +478,14 @@ class Command(BaseCommand):
                 "processor_shared_storage_root": settings.PROCESSOR_SHARED_STORAGE_ROOT,
                 "python_version": sys.version.split()[0],
                 "platform": platform.platform(),
+                **(
+                    {
+                        "diann_installations": heartbeat_metadata["diann_installations"],
+                        "diann_available_versions": heartbeat_metadata["diann_available_versions"],
+                    }
+                    if "diann_installations" in heartbeat_metadata
+                    else {}
+                ),
             },
             release_version=settings.MSCONNECT_RELEASE_VERSION,
         )

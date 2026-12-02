@@ -1,5 +1,6 @@
 import hashlib
 import json
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -173,6 +174,52 @@ class ApiPermissionTests(TestCase):
             format="json",
         )
         self.assertEqual(heartbeat.status_code, 200, heartbeat.data)
+
+    def test_native_diann_processor_setup_generates_samba_mount_walkthrough(self):
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        created = admin_client.post(
+            "/api/admin/agents/",
+            {
+                "role": "processor",
+                "name": "diann-native-test",
+                "engine": "diann",
+                "runtime": "host",
+                "samba_server": "msconnect.tailnet.test",
+                "raw_share": "raw_data",
+                "results_share": "analysis_results",
+                "shared_share": "shared_refs",
+                "raw_root": "/mnt/msconnect/raw",
+                "results_root": "/mnt/msconnect/results",
+                "shared_root": "/mnt/msconnect/shared",
+            },
+            format="json",
+        )
+
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["runtime"], "host")
+        instructions = created.data["instructions"]
+        self.assertEqual(instructions["runtime"], "host")
+        self.assertEqual(instructions["samba"]["server"], "msconnect.tailnet.test")
+        setup_script = instructions["install_and_check"]
+        self.assertIn("cifs-utils", setup_script)
+        self.assertIn("/etc/samba/msconnect-credentials", setup_script)
+        self.assertIn("mode 600", setup_script)
+        self.assertIn("//msconnect.tailnet.test/raw_data", setup_script)
+        self.assertIn("file_mode=0640,ro", setup_script)
+        self.assertIn("//msconnect.tailnet.test/analysis_results", setup_script)
+        self.assertIn("file_mode=0660,rw", setup_script)
+        self.assertIn("discover --env-file", setup_script)
+        self.assertIn("install-windows-diann.ps1", setup_script)
+        installer_script = (Path(__file__).resolve().parents[1] / "ops" / "install-windows-diann.ps1").read_text()
+        self.assertIn("649b064713b009d5cf8c6bc7f8052729c89cf635130bd1fd1e7e4acc139dcddf", installer_script)
+        self.assertNotIn("docker info", setup_script)
+        syntax = subprocess.run(["bash", "-n"], input=setup_script, capture_output=True, text=True, check=False)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        node = ProcessingNode.objects.get(name="diann-native-test")
+        self.assertEqual(node.settings["runtime"], "host")
+        self.assertEqual(node.settings["samba_mounts"]["results"], "analysis_results")
 
     def test_watcher_key_activates_only_for_its_assigned_instrument(self):
         admin_client = APIClient()
@@ -519,9 +566,9 @@ class ApiPermissionTests(TestCase):
             experiment = Experiment.objects.create(project=self.project_a, name="Download test")
             sample = Sample.objects.create(experiment=experiment, name="Sample download")
             run = Run.objects.create(sample=sample, run_name="Download run")
-            raw_path = raw_root / "download.raw"
-            derivative_path = results_root / "download.mzML"
-            artifact_path = results_root / "download-report.tsv"
+            raw_path = raw_root / f"{'a' * 64}_download.raw"
+            derivative_path = results_root / f"{'b' * 64}_download.mzML"
+            artifact_path = results_root / "12345678-1234-1234-1234-123456789abc_download-report.tsv"
             raw_path.write_bytes(b"raw")
             derivative_path.write_bytes(b"mzml")
             artifact_path.write_bytes(b"report")
@@ -555,15 +602,18 @@ class ApiPermissionTests(TestCase):
                 MEDIA_ROOT=str(media_root),
             ):
                 self.client.force_authenticate(user=self.researcher)
-                for endpoint, expected in (
-                    (f"/api/raw-files/{raw_file.id}/download/", b"raw"),
-                    (f"/api/raw-file-derivatives/{derivative.id}/download/", b"mzml"),
-                    (f"/api/processing-job-artifacts/{artifact.id}/download/", b"report"),
+                for endpoint, expected, expected_filename in (
+                    (f"/api/raw-files/{raw_file.id}/download/", b"raw", "download.raw"),
+                    (f"/api/raw-file-derivatives/{derivative.id}/download/", b"mzml", "download.mzML"),
+                    (f"/api/processing-job-artifacts/{artifact.id}/download/", b"report", "download-report.tsv"),
                 ):
                     response = self.client.get(endpoint)
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(b"".join(response.streaming_content), expected)
                     self.assertNotIn("file://", response.get("Content-Disposition", ""))
+                    self.assertIn(expected_filename, response.get("Content-Disposition", ""))
+                    self.assertNotIn("a" * 64, response.get("Content-Disposition", ""))
+                    self.assertNotIn("b" * 64, response.get("Content-Disposition", ""))
 
                 self.client.force_authenticate(user=self.external)
                 self.assertEqual(self.client.get(f"/api/raw-files/{raw_file.id}/download/").status_code, 404)
@@ -659,6 +709,43 @@ class ApiPermissionTests(TestCase):
         self.assertEqual(overview_response.status_code, 200)
         self.assertEqual(overview_response.data["total"], 1)
         self.assertEqual(overview_response.data["active"], 1)
+
+    def test_pi_has_read_only_cross_project_portfolio_without_admin_access(self):
+        experiment = Experiment.objects.create(project=self.project_b, name="Reviewer portfolio", created_by=self.external)
+        sample = Sample.objects.create(experiment=experiment, name="Shared sample")
+        run = Run.objects.create(sample=sample, run_name="Shared run")
+        raw_file = RawFile.objects.create(
+            run=run,
+            source_path="/incoming/shared.raw",
+            storage_path="/data/raw/shared.raw",
+            filename="shared.raw",
+            checksum_sha256="7" * 64,
+            size_bytes=100,
+            status="imported",
+        )
+        pipeline = ProcessingPipeline.objects.create(name="DIA-NN reviewer", version="2.7", parameters={"adapter": "diann"})
+        ProcessingJob.objects.create(run=run, raw_file=raw_file, pipeline=pipeline, status=ProcessingStatus.COMPLETE)
+
+        self.client.force_authenticate(user=self.pi_user)
+        portfolio_response = self.client.get("/api/projects/portfolio/")
+        project_response = self.client.get(f"/api/projects/{self.project_b.id}/researcher-status/")
+        update_response = self.client.patch(
+            f"/api/projects/{self.project_b.id}/",
+            {"title": "Reviewer changed title"},
+            format="json",
+        )
+        system_response = self.client.get("/api/system-health/")
+
+        self.assertEqual(portfolio_response.status_code, 200, portfolio_response.data)
+        self.assertEqual(portfolio_response.data["project_count"], 2)
+        shared_project = next(item for item in portfolio_response.data["results"] if item["id"] == self.project_b.id)
+        self.assertEqual(shared_project["run_count"], 1)
+        self.assertEqual(shared_project["uploaded_file_count"], 1)
+        self.assertEqual(shared_project["processed_run_count"], 1)
+        self.assertEqual(project_response.status_code, 200, project_response.data)
+        self.assertEqual(project_response.data["project"]["id"], self.project_b.id)
+        self.assertEqual(update_response.status_code, 404)
+        self.assertEqual(system_response.status_code, 403)
 
     def test_quick_start_creates_project_and_default_experiment(self):
         self.client.force_authenticate(user=self.researcher)
@@ -2153,6 +2240,39 @@ class AgentApiTests(TestCase):
         self.assertEqual(response.data["settings"]["processor_shared_storage_root"], r"\\nas\msconnect\results")
         self.assertEqual(node.events.get(command="pause").status, "completed")
 
+    def test_diann_inventory_endpoint_updates_paths_without_marking_busy_node_idle(self):
+        token_hash = hash_agent_token("processor-token")
+        node = ProcessingNode.objects.create(
+            name="diann-inventory-endpoint",
+            node_type="diann",
+            status=ProcessingNodeStatus.BUSY,
+            agent_token_hash=token_hash,
+            settings={"execution_backend": "local"},
+            metadata={"existing": "preserved"},
+        )
+        processor = self._processor_client()
+
+        response = processor.post(
+            "/api/agents/diann-inventory/",
+            data={
+                "name": node.name,
+                "installations": [
+                    {"version": "2.7.0", "windows_executable": "C:\\Program Files\\DIA-NN\\DiaNN.exe", "wsl_executable": "/mnt/c/Program Files/DIA-NN/DiaNN.exe"},
+                    {"version": "2.8.1", "windows_executable": "D:\\Lab\\DiaNN\\DiaNN.exe", "wsl_executable": "/mnt/d/Lab/DiaNN/DiaNN.exe"},
+                ],
+                "metadata": {"mode": "native-nextflow-processor"},
+                "settings": {"execution_backend": "local"},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        node.refresh_from_db()
+        self.assertEqual(node.status, ProcessingNodeStatus.BUSY)
+        self.assertEqual(node.settings["diann_available_versions"], ["2.7.0", "2.8.1"])
+        self.assertEqual(node.metadata["diann_installations"][1]["wsl_executable"], "/mnt/d/Lab/DiaNN/DiaNN.exe")
+        self.assertEqual(node.metadata["existing"], "preserved")
+
     def test_processor_claim_respects_required_engine(self):
         processor = self._processor_client()
         ProcessingNode.objects.create(name="diann-1", node_type="diann", status="idle")
@@ -2316,6 +2436,44 @@ class AgentApiTests(TestCase):
         self.assertEqual(compatible.data["id"], job.id)
         self.assertEqual(compatible.data["metadata"]["required_engine"], "diann")
         self.assertEqual(compatible.data["metadata"]["required_engine_version"], "2.1.0")
+
+    def test_processor_claim_matches_any_reported_diann_version(self):
+        processor = self._processor_client()
+        ProcessingNode.objects.create(
+            name="diann-host-inventory",
+            node_type="diann",
+            status="idle",
+            settings={
+                "execution_backend": "local",
+                "processor_engine_version": "2.7.0",
+                "diann_available_versions": ["2.7.0", "2.8.1"],
+            },
+        )
+        raw_file = RawFile.objects.create(
+            run=self.run,
+            source_path="/incoming/SampleA_run_versioned.raw",
+            storage_path="/data/raw/sample-versioned.raw",
+            filename="SampleA_run_versioned.raw",
+            checksum_sha256="6" * 64,
+            size_bytes=1024,
+            status="imported",
+        )
+        pipeline = ProcessingPipeline.objects.create(
+            name="DIA-NN newest stable",
+            version="2.8.1",
+            parameters={"adapter": "diann", "required_engine_version": "2.8.1"},
+        )
+        job = ProcessingJob.objects.create(run=self.run, pipeline=pipeline, raw_file=raw_file, status=ProcessingStatus.QUEUED)
+
+        response = processor.post(
+            "/api/processing-jobs/claim-next/",
+            data={"node_name": "diann-host-inventory"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["id"], job.id)
+        self.assertEqual(response.data["metadata"]["required_engine_version"], "2.8.1")
 
     def test_processor_claim_accepts_raw_input_for_diann(self):
         processor = self._processor_client()

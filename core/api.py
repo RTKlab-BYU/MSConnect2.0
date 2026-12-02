@@ -145,7 +145,15 @@ from .models import (
     WorklistEntry,
     WorklistStatus,
 )
-from .permissions import AgentRolePermission, RoleScopedWritePermission, accessible_project_ids, active_lab_ids, is_admin, user_role
+from .permissions import (
+    AgentRolePermission,
+    RoleScopedWritePermission,
+    accessible_project_ids,
+    active_lab_ids,
+    is_admin,
+    is_portfolio_reviewer,
+    user_role,
+)
 
 User = get_user_model()
 
@@ -1517,12 +1525,29 @@ def _resolve_managed_read_path(path_value: str) -> Path:
 def _managed_file_response(path_value: str, *, filename: str | None = None) -> FileResponse:
     path = _resolve_managed_read_path(path_value)
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    download_name = _clean_download_filename(filename or path.name)
     return FileResponse(
         path.open("rb"),
         as_attachment=True,
-        filename=filename or path.name,
+        filename=download_name,
         content_type=content_type,
     )
+
+
+def _clean_download_filename(value: str) -> str:
+    """Return a short basename without storage checksum/UUID prefixes."""
+    filename = re.split(r"[/\\]", str(value or ""))[-1].strip()
+    while True:
+        cleaned = re.sub(
+            r"^(?:[0-9a-f]{64}|[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[_-]",
+            "",
+            filename,
+            flags=re.IGNORECASE,
+        )
+        if cleaned == filename:
+            break
+        filename = cleaned
+    return filename or "download"
 
 
 def _load_spectrum_index(raw_file: RawFile) -> tuple[RawFileDerivative | None, dict]:
@@ -2128,6 +2153,12 @@ def _node_can_run_job(node: ProcessingNode, job: ProcessingJob) -> bool:
     required_version = _required_engine_version_for_job(job)
     if not required_version:
         return True
+    available_versions = (node.settings or {}).get("diann_available_versions")
+    if available_versions is None:
+        available_versions = (node.metadata or {}).get("diann_available_versions")
+    if required_engine in {"diann", "dia-nn"} and isinstance(available_versions, list):
+        normalized_versions = {str(version).strip() for version in available_versions if str(version).strip()}
+        return required_version in normalized_versions
     return required_version == _node_engine_version(node)
 
 
@@ -2417,6 +2448,55 @@ class AgentHeartbeatView(AgentApiView):
         return Response(payload, status=status.HTTP_200_OK)
 
 
+class AgentDiannInventoryView(AgentApiView):
+    agent_roles = ("processor",)
+
+    def post(self, request):
+        name = str(request.data.get("name") or "").strip()
+        authenticated_name = getattr(request.user, "agent_name", "")
+        if not name:
+            raise ValidationError({"name": "Agent name is required."})
+        if authenticated_name and name != authenticated_name:
+            raise PermissionDenied("The agent name must match the provisioned credential.")
+        installations = request.data.get("installations")
+        if not isinstance(installations, list) or any(not isinstance(item, dict) for item in installations):
+            raise ValidationError({"installations": "Expected a list of DIA-NN installation records."})
+
+        versions = sorted({str(item.get("version") or "").strip() for item in installations} - {""})
+        now = timezone.now()
+        node, _created = ProcessingNode.objects.get_or_create(
+            name=name,
+            defaults={
+                "node_type": "diann",
+                "status": ProcessingNodeStatus.IDLE,
+                "container_image": "native-wsl-nextflow",
+                "last_heartbeat_at": now,
+            },
+        )
+        if node.node_type.lower() not in {"diann", "dia-nn"}:
+            raise PermissionDenied("DIA-NN inventory can only be reported by a DIA-NN processor node.")
+
+        metadata = _ensure_dict(request.data.get("metadata"), field_name="metadata")
+        settings_payload = _ensure_dict(request.data.get("settings"), field_name="settings")
+        node.metadata = {
+            **(node.metadata or {}),
+            **metadata,
+            "diann_installations": installations,
+            "diann_available_versions": versions,
+        }
+        node.settings = {
+            **(node.settings or {}),
+            **settings_payload,
+            "diann_installations": installations,
+            "diann_available_versions": versions,
+        }
+        node.last_heartbeat_at = now
+        if node.status != ProcessingNodeStatus.BUSY:
+            node.status = ProcessingNodeStatus.IDLE
+        node.save(update_fields=["metadata", "settings", "last_heartbeat_at", "status", "updated_at"])
+        return Response({"ok": True, "node": ProcessingNodeSerializer(node).data})
+
+
 class AgentProvisioningView(APIView):
     """Admin-only creation and activation for machine-specific watcher/processor keys."""
 
@@ -2494,6 +2574,9 @@ class AgentProvisioningView(APIView):
             engine = str(request.data.get("engine") or "diann").strip().lower()
             if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", engine):
                 raise ValidationError({"engine": "Use a valid processor engine identifier."})
+            runtime = str(request.data.get("runtime") or "docker").strip().lower()
+            if runtime not in {"docker", "host"}:
+                raise ValidationError({"runtime": "Choose Docker or native WSL2 runtime."})
             storage_roots = {
                 "raw": str(request.data.get("raw_root") or "/mnt/msconnect/raw").strip(),
                 "results": str(request.data.get("results_root") or "/mnt/msconnect/results").strip(),
@@ -2504,13 +2587,27 @@ class AgentProvisioningView(APIView):
                 for value in storage_roots.values()
             ):
                 raise ValidationError({"storage": "Processor storage roots must be absolute Linux/WSL paths without colons or line breaks."})
+            if runtime == "host" and any(re.search(r"[\s|]", value) for value in storage_roots.values()):
+                raise ValidationError({"storage": "Native WSL mount paths cannot contain whitespace or the | character."})
+            samba_mounts = {}
+            if runtime == "host":
+                samba_server = str(request.data.get("samba_server") or "").strip()
+                samba_mounts = {
+                    "raw": str(request.data.get("raw_share") or "").strip(),
+                    "results": str(request.data.get("results_share") or "").strip(),
+                    "shared": str(request.data.get("shared_share") or "").strip(),
+                }
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}", samba_server):
+                    raise ValidationError({"samba_server": "Enter the SMB server DNS name or IPv4 address."})
+                if any(not re.fullmatch(r"[A-Za-z0-9_.$-]{1,80}", value) for value in samba_mounts.values()):
+                    raise ValidationError({"samba_shares": "Share names can use letters, numbers, dots, underscores, dollar signs, and hyphens."})
             node = ProcessingNode.objects.create(
                 name=name,
                 node_type=engine,
                 status=ProcessingNodeStatus.OFFLINE,
                 provisioning_status="ready",
                 agent_token_hash=token_hash,
-                settings={"storage_roots": storage_roots},
+                settings={"storage_roots": storage_roots, "runtime": runtime, "samba_mounts": samba_mounts},
                 metadata={"provisioned_by": request.user.get_username()},
             )
             payload = {
@@ -2523,8 +2620,12 @@ class AgentProvisioningView(APIView):
                 "instructions": _agent_setup_instructions(
                     request, role=role, name=name, token=token, engine=engine,
                     storage_roots=storage_roots,
+                    runtime=runtime,
+                    samba_server=samba_server if runtime == "host" else "",
+                    samba_mounts=samba_mounts,
                     api_url=api_url,
                 ),
+                "runtime": runtime,
             }
         return Response(payload, status=status.HTTP_201_CREATED)
 
@@ -2569,7 +2670,135 @@ def _require_agent_admin(user):
         raise PermissionDenied("Only a system administrator can provision machine agents.")
 
 
-def _agent_setup_instructions(request, *, role, name, token, engine="", source_root="", spool_root="", storage_roots=None, api_url=""):
+def _native_wsl_processor_instructions(*, api_url, name, token, engine, roots, samba_server, samba_mounts, repo):
+    mounts = "\n".join(
+        f"  {shlex.quote('//' + samba_server + '/' + samba_mounts[key] + '|' + roots[key] + '|' + ('rw' if key == 'results' else 'ro'))}"
+        for key in ("raw", "results", "shared")
+    )
+    setup = '''#!/usr/bin/env bash
+set -euo pipefail
+command -v sudo >/dev/null && command -v apt-get >/dev/null || { echo "Run this in Ubuntu/WSL with sudo and apt-get available." >&2; exit 1; }
+sudo apt-get update
+sudo apt-get install -y cifs-utils python3 python3-venv python3-pip openjdk-17-jre-headless git curl util-linux
+
+# Save SMB credentials outside the env file and restrict them to root.
+sudo install -d -o root -g root -m 700 /etc/samba
+read -r -p "SMB username: " smb_user
+read -r -s -p "SMB password: " smb_password; printf '\\n'
+read -r -p "SMB domain/workgroup (leave blank if unused): " smb_domain
+credentials_tmp="$(mktemp)"; chmod 600 "$credentials_tmp"
+{ printf 'username=%s\\n' "$smb_user"; printf 'password=%s\\n' "$smb_password"; [[ -z "$smb_domain" ]] || printf 'domain=%s\\n' "$smb_domain"; } > "$credentials_tmp"
+sudo install -o root -g root -m 600 "$credentials_tmp" /etc/samba/msconnect-credentials
+rm -f "$credentials_tmp"; unset smb_password
+
+mount_specs=(
+@@MOUNTS@@
+)
+for item in "${mount_specs[@]}"; do
+  IFS='|' read -r unc mountpoint access <<< "$item"
+  sudo mkdir -p -- "$mountpoint"
+  fstab_path="$mountpoint"
+  if [[ "$access" == rw ]]; then perms="dir_mode=0770,file_mode=0660,rw"; else perms="dir_mode=0750,file_mode=0640,ro"; fi
+  options="credentials=/etc/samba/msconnect-credentials,uid=$(id -u),gid=$(id -g),vers=3.1.1,iocharset=utf8,$perms,_netdev,nofail"
+  if ! grep -Fq -- "$unc $fstab_path cifs " /etc/fstab; then
+    printf '%s\\n' "$unc $fstab_path cifs $options 0 0" | sudo tee -a /etc/fstab >/dev/null
+  fi
+  sudo mount "$mountpoint"
+  fs_type="$(findmnt -n -o FSTYPE -T "$mountpoint" 2>/dev/null || true)"
+  [[ "$fs_type" == cifs ]] || { echo "SMB mount failed at $mountpoint. Check the host/share, credentials, TCP 445 access, and /etc/fstab." >&2; exit 1; }
+done
+[[ -r @@RAW_ROOT@@ ]] || { echo "Raw share is not readable." >&2; exit 1; }
+[[ -w @@RESULTS_ROOT@@ ]] || { echo "Results share is not writable for this SMB account." >&2; exit 1; }
+[[ -r @@SHARED_ROOT@@ ]] || { echo "Shared references share is not readable." >&2; exit 1; }
+
+# Install Java-compatible Nextflow and the MSConnect agent in WSL.
+nextflow_tmp="$(mktemp -d)"; trap 'rm -rf "$nextflow_tmp"' EXIT
+curl -fsSL https://get.nextflow.io -o "$nextflow_tmp/install-nextflow"
+(cd "$nextflow_tmp" && bash install-nextflow)
+mkdir -p "$HOME/.local/bin"; install -m 755 "$nextflow_tmp/nextflow" "$HOME/.local/bin/nextflow"
+export PATH="$HOME/.local/bin:$PATH"
+repo_dir=/mnt/c/MSConnect2
+if [[ ! -d "$repo_dir/.git" ]]; then
+  if [[ -e "$repo_dir" ]]; then echo "$repo_dir exists but is not a Git checkout." >&2; exit 1; fi
+  git clone --branch main --single-branch @@REPO@@ "$repo_dir"
+else
+  git -C "$repo_dir" fetch origin main; git -C "$repo_dir" checkout main; git -C "$repo_dir" pull --ff-only origin main
+fi
+python3 -m venv "$HOME/.venvs/msconnect"
+"$HOME/.venvs/msconnect/bin/python" -m pip install --upgrade pip
+"$HOME/.venvs/msconnect/bin/python" -m pip install -r "$repo_dir/requirements.txt"
+
+env_file="$HOME/.config/msconnect/diann-worker.env"
+install -d -m 700 "$(dirname "$env_file")" "$HOME/.cache/nextflow/work"
+umask 077
+read -r -s -p "Paste the one-time processor key shown in MSConnect: " processor_token; printf '\\n'
+cat > "$env_file" <<'MSCONNECT_ENV'
+MSCONNECT_API_BASE_URL=@@API_URL@@
+MSCONNECT_AGENT_NAME=@@NAME@@
+MSCONNECT_PROCESSOR_ENGINE=@@ENGINE@@
+MSCONNECT_PROCESSOR_ENGINE_VERSION=
+MSCONNECT_PROCESSOR_ENGINE_PROFILE=diann:host
+MSCONNECT_PROCESSOR_EXECUTION_BACKEND=local
+MSCONNECT_DIANN_RUNTIME=host
+MSCONNECT_DIANN_VERSION=
+RAW_FILE_STORAGE_ROOT=@@RAW_ROOT@@
+RESULTS_ROOT=@@RESULTS_ROOT@@
+PROCESSOR_SHARED_STORAGE_ROOT=@@SHARED_ROOT@@
+MSCONNECT_DIANN_NEXTFLOW_WORKFLOW=@@SHARED_ROOT@@/nextflow/diann/main.nf
+MSCONNECT_DIANN_VERSION_CATALOG=@@SHARED_ROOT@@/nextflow/diann/versions.json
+MSCONNECT_DIANN_SEARCH_ROOTS=
+MSCONNECT_ENV
+printf 'MSCONNECT_AGENT_TOKEN=%s\\n' "$processor_token" >> "$env_file"; unset processor_token
+printf 'MSCONNECT_PYTHON=%s\\n' "$HOME/.venvs/msconnect/bin/python" >> "$env_file"
+printf 'NXF_WORK_DIR=%s\\n' "$HOME/.cache/nextflow/work" >> "$env_file"
+chmod 600 "$env_file"
+export PATH="$HOME/.local/bin:$PATH"
+inventory_json="$("$HOME/.venvs/msconnect/bin/python" -c '
+import json
+from core.agents.diann_inventory import discover_windows_diann_installations
+print(json.dumps(discover_windows_diann_installations(force=True)))
+')"
+if [[ "$inventory_json" == "[]" ]]; then
+  echo "No Windows DiaNN CLI was found. Downloading and installing the verified 2.7.0 Academia MSI."
+  windows_installer="$(wslpath -w "$repo_dir/ops/install-windows-diann.ps1")"
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$windows_installer" -Version 2.7.0
+fi
+"$HOME/.venvs/msconnect/bin/python" "$repo_dir/ops/msconnect_diann_processor.py" discover --env-file "$env_file" --project-dir "$repo_dir"
+echo "Inventory reported. Add approved Windows executable paths to the shared versions.json before enabling jobs."
+echo "SMB setup: @@SERVER@@ shares [@@RAW_SHARE@@], [@@RESULTS_SHARE@@], [@@SHARED_SHARE@@]; raw/shared are read-only and results is writable."
+echo "The credential file is /etc/samba/msconnect-credentials (root:root, mode 600); mount lines are in /etc/fstab."
+windows_env_file="$(wslpath -w "$env_file")"
+echo "After the catalog is ready, run in Windows PowerShell:"
+echo "  .\\processor\\install.ps1 -ProjectDir C:\\MSConnect2 -EnvFile $windows_env_file -WslProjectDir /mnt/c/MSConnect2 -Distro $WSL_DISTRO_NAME"
+echo "Then check with:"
+echo "  .\\processor\\run.ps1 -ProjectDir C:\\MSConnect2 -EnvFile $windows_env_file -WslProjectDir /mnt/c/MSConnect2 -Distro $WSL_DISTRO_NAME -Action check"
+'''
+    replacements = {
+        "@@MOUNTS@@": mounts,
+        "@@RAW_ROOT@@": shlex.quote(roots["raw"]),
+        "@@RESULTS_ROOT@@": shlex.quote(roots["results"]),
+        "@@SHARED_ROOT@@": shlex.quote(roots["shared"]),
+        "@@REPO@@": shlex.quote(repo),
+        "@@API_URL@@": api_url,
+        "@@NAME@@": name,
+        "@@ENGINE@@": engine,
+        "@@SERVER@@": samba_server,
+        "@@RAW_SHARE@@": samba_mounts["raw"],
+        "@@RESULTS_SHARE@@": samba_mounts["results"],
+        "@@SHARED_SHARE@@": samba_mounts["shared"],
+    }
+    for placeholder, value in replacements.items():
+        setup = setup.replace(placeholder, value)
+    return {
+        "api_url": api_url,
+        "install_and_check": setup,
+        "after_ready": "",
+        "runtime": "host",
+        "samba": {"server": samba_server, "shares": samba_mounts, "roots": roots},
+    }
+
+
+def _agent_setup_instructions(request, *, role, name, token, engine="", source_root="", spool_root="", storage_roots=None, runtime="docker", samba_server="", samba_mounts=None, api_url=""):
     base = request.build_absolute_uri("/").rstrip("/")
     api_url = api_url or f"{base}/api"
     repo = "https://github.com/RTKlab-BYU/MSConnect2.0.git"
@@ -2604,6 +2833,17 @@ Write-Host "Connection check passed. Starting the Watcher; leave this PowerShell
         connect_check = ""
     else:
         roots = storage_roots or {"raw": "/mnt/msconnect/raw", "results": "/mnt/msconnect/results", "shared": "/mnt/msconnect/shared"}
+        if runtime == "host":
+            return _native_wsl_processor_instructions(
+                api_url=api_url,
+                name=name,
+                token=token,
+                engine=engine or "diann",
+                roots=roots,
+                samba_server=samba_server,
+                samba_mounts=samba_mounts or {},
+                repo=repo,
+            )
         quoted_roots = {key: shlex.quote(value) for key, value in roots.items()}
         setup = f'''#!/usr/bin/env bash
 set -euo pipefail
@@ -2692,7 +2932,7 @@ compose=(docker compose --env-file "$env_file" -f docker-compose.diann-worker.ym
 echo "Processor setup is complete. It will restart with Docker Desktop after sign-in."
 '''
         connect_check = ""
-    return {"api_url": api_url, "install_and_check": setup, "after_ready": connect_check}
+    return {"api_url": api_url, "install_and_check": setup, "after_ready": connect_check, "runtime": runtime}
 
 
 class AgentPingView(AgentApiView):
@@ -3414,6 +3654,8 @@ class AuthenticatedModelViewSet(viewsets.ModelViewSet):
             return base_queryset
 
         if self.scope_project_lookup:
+            if is_portfolio_reviewer(user) and self.request.method in permissions.SAFE_METHODS:
+                return base_queryset
             project_ids = accessible_project_ids(user)
             if not project_ids:
                 return base_queryset.none()
@@ -5209,6 +5451,9 @@ class ProjectViewSet(AuthenticatedModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.action == "list" and is_portfolio_reviewer(self.request.user) and not is_admin(self.request.user):
+            project_ids = accessible_project_ids(self.request.user)
+            queryset = queryset.filter(pk__in=project_ids)
         status_filter = self.request.query_params.get("status")
         if status_filter:
             queryset = queryset.filter(status=status_filter)
@@ -5216,6 +5461,68 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         if lab_filter:
             queryset = queryset.filter(lab_id=lab_filter)
         return queryset
+
+    @action(detail=False, methods=["get"], url_path="portfolio")
+    def portfolio(self, request):
+        if not is_admin(request.user) and not is_portfolio_reviewer(request.user):
+            raise PermissionDenied("The project portfolio is available to admins and PI reviewers.")
+
+        active_job_statuses = (
+            ProcessingStatus.QUEUED,
+            ProcessingStatus.ASSIGNED,
+            ProcessingStatus.RUNNING,
+            ProcessingStatus.RETRYING,
+        )
+        projects = list(
+            Project.objects.select_related("lab", "pi")
+            .annotate(
+                run_count=Count("experiments__samples__runs", distinct=True),
+                uploaded_file_count=Count("experiments__samples__runs__raw_files", distinct=True),
+                processed_run_count=Count(
+                    "experiments__samples__runs",
+                    filter=Q(experiments__samples__runs__processing_jobs__status=ProcessingStatus.COMPLETE),
+                    distinct=True,
+                ),
+                active_job_count=Count(
+                    "experiments__samples__runs__processing_jobs",
+                    filter=Q(experiments__samples__runs__processing_jobs__status__in=active_job_statuses),
+                    distinct=True,
+                ),
+                failed_job_count=Count(
+                    "experiments__samples__runs__processing_jobs",
+                    filter=Q(experiments__samples__runs__processing_jobs__status=ProcessingStatus.FAILED),
+                    distinct=True,
+                ),
+            )
+            .order_by("lab__name", "code", "id")
+        )
+        results = [
+            {
+                "id": project.id,
+                "code": project.code,
+                "title": project.title,
+                "status": project.status,
+                "lab_name": project.lab.name,
+                "pi_name": project.pi.get_full_name() or project.pi.username,
+                "run_count": project.run_count,
+                "uploaded_file_count": project.uploaded_file_count,
+                "processed_run_count": project.processed_run_count,
+                "active_job_count": project.active_job_count,
+                "failed_job_count": project.failed_job_count,
+                "updated_at": project.updated_at,
+            }
+            for project in projects
+        ]
+        return Response(
+            {
+                "project_count": len(results),
+                "run_count": sum(item["run_count"] for item in results),
+                "uploaded_file_count": sum(item["uploaded_file_count"] for item in results),
+                "active_job_count": sum(item["active_job_count"] for item in results),
+                "failed_job_count": sum(item["failed_job_count"] for item in results),
+                "results": results,
+            }
+        )
 
     def check_object_permissions(self, request, obj):
         super().check_object_permissions(request, obj)

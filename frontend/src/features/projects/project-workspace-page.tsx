@@ -53,6 +53,16 @@ import { isOperatorRole } from "@/lib/ui-surface";
 
 const runStatusOptions = ["planned", "acquired", "imported", "processed", "failed"] as const;
 
+function runProgressStatus(row: ProjectResearcherRun): string {
+  if (row.run.status === "failed" || row.raw_file?.status === "failed" || row.processing_job?.status === "failed") return "failed";
+  if (row.processing_job?.status === "running") return "processing";
+  if (row.processing_job?.status === "complete") return "processed";
+  if (row.processing_job?.status === "assigned") return "queued";
+  if (row.processing_job?.status) return row.processing_job.status;
+  if (row.raw_file?.status === "imported") return "uploaded";
+  return row.raw_file?.status || row.run.status;
+}
+
 type EditDraft = {
   runId: number;
   worklistEntryId: number | null;
@@ -838,79 +848,88 @@ export default function ProjectWorkspacePage() {
             isOperator={isOperator}
           />
           <div className="flex justify-end py-2"><Pager page={runPage} count={runs.length} onPage={setRunPage} pageSize={50} /></div>
-          <div className="table-scroll rounded-md border">
-            <table className="w-full min-w-[720px] text-xs">
+          <div className="grid gap-2 xl:hidden">
+            {visibleRuns.map((row, index) => (
+              <article key={row.run.id} className="grid min-w-0 gap-3 rounded-md border p-3">
+                <div className="flex min-w-0 items-start gap-3">
+                  <input
+                    aria-label={`Select ${row.run.run_name}`}
+                    checked={selectedRunIds.includes(row.run.id)}
+                    className="mt-1 h-4 w-4 shrink-0"
+                    type="checkbox"
+                    onChange={() => toggleRunSelected(row.run.id)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground">{(runPage - 1) * 50 + index + 1}</span>
+                      <Button type="button" variant="ghost" className="h-auto min-w-0 justify-start truncate p-0 text-left font-semibold" onClick={() => setSelectedRunId(row.run.id)}>{row.run.run_name}</Button>
+                    </div>
+                    <Link className="mt-1 block truncate text-sm text-muted-foreground hover:text-foreground" title={row.sample.name} to={`/projects/${projectId}/samples/${row.sample.id}`}>
+                      {row.sample.name}
+                    </Link>
+                  </div>
+                  <StatusBadge status={runProgressStatus(row)} />
+                </div>
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-3 border-t pt-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-muted-foreground">{row.raw_file ? "Uploaded File" : "Expected File"}</div>
+                    <div className="truncate font-mono text-xs" title={row.raw_file?.filename || row.run.expected_filename || ""}>
+                      {row.raw_file?.filename || row.run.expected_filename || "Awaiting upload"}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xs text-muted-foreground">Protein groups</div>
+                    <div className="font-semibold tabular-nums">{row.stats.reported_protein_count || row.stats.protein_quant_count || "—"}</div>
+                  </div>
+                  <Button className="col-span-2 w-full" size="sm" variant="secondary" onClick={() => startEdit(row)}>
+                    <Settings2 className="h-3.5 w-3.5" />
+                    Edit run
+                  </Button>
+                </div>
+              </article>
+            ))}
+            {!runs.length ? <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">Import a worklist to establish the planned LC-MS runs for this project.</div> : null}
+          </div>
+          <div className="hidden min-w-0 rounded-md border xl:block">
+            <table className="w-full table-fixed text-sm tabular-nums">
               <thead className="bg-secondary/65 text-left text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
                 <tr>
-                  <th className="whitespace-nowrap px-2 py-2">
-                    <input
-                      aria-label="Select all runs"
-                      checked={allSelected}
-                      className="h-4 w-4"
-                      type="checkbox"
-                      onChange={toggleAllSelected}
-                    />
+                  <th className="w-10 px-2 py-2">
+                    <input aria-label="Select all runs" checked={allSelected} className="h-4 w-4" type="checkbox" onChange={toggleAllSelected} />
                   </th>
-                  <th className="whitespace-nowrap px-2 py-2">Order</th>
-                  <th className="whitespace-nowrap px-2 py-2">Run</th>
-                  <th className="whitespace-nowrap px-2 py-2">Sample</th>
-                  <th className="whitespace-nowrap px-2 py-2">Raw File</th>
-                  <th className="whitespace-nowrap px-2 py-2">Run</th>
-                  <th className="whitespace-nowrap px-2 py-2">Queue</th>
-                  <th className="whitespace-nowrap px-2 py-2">Protein groups</th>
-                  <th className="hidden whitespace-nowrap px-2 py-2 lg:table-cell">Peptides</th>
-                  <th className="hidden whitespace-nowrap px-2 py-2 xl:table-cell">MS1 / MS2</th>
-                  <th className="hidden whitespace-nowrap px-2 py-2 xl:table-cell">Updated</th>
-                  <th className="whitespace-nowrap px-2 py-2">Actions</th>
+                  <th className="w-14 px-2 py-2">Order</th>
+                  <th className="px-2 py-2">Run / Sample</th>
+                  <th className="px-2 py-2">Uploaded File</th>
+                  <th className="w-36 px-2 py-2">Progress</th>
+                  <th className="w-28 px-2 py-2">Protein Groups</th>
+                  <th className="w-28 px-2 py-2">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleRuns.map((row, index) => (
-                  <tr
-                    key={row.run.id}
-                    className={selectedRun?.run.id === row.run.id ? "border-t bg-secondary/45" : "border-t"}
-                  >
+                  <tr key={row.run.id} className={selectedRun?.run.id === row.run.id ? "border-t bg-secondary/45" : "border-t"}>
                     <td className="px-2 py-2">
-                      <input
-                        aria-label={`Select ${row.run.run_name}`}
-                        checked={selectedRunIds.includes(row.run.id)}
-                        className="h-4 w-4"
-                        type="checkbox"
-                        onChange={() => toggleRunSelected(row.run.id)}
-                      />
+                      <input aria-label={`Select ${row.run.run_name}`} checked={selectedRunIds.includes(row.run.id)} className="h-4 w-4" type="checkbox" onChange={() => toggleRunSelected(row.run.id)} />
                     </td>
-                    <td className="whitespace-nowrap px-2 py-2 font-mono">{(runPage - 1) * 50 + index + 1}</td>
-                    <td className="max-w-[250px] px-2 py-2">
-                      <Button type="button" variant="ghost" className="h-auto max-w-full justify-start truncate p-0 text-left text-sm font-semibold" onClick={() => setSelectedRunId(row.run.id)}>{row.run.run_name}</Button>
-                      <div className="truncate text-xs text-muted-foreground" title={row.run.expected_filename}>{row.run.expected_filename || "No expected filename"}</div>
+                    <td className="px-2 py-2 font-mono text-muted-foreground">{(runPage - 1) * 50 + index + 1}</td>
+                    <td className="min-w-0 px-2 py-2">
+                      <Button type="button" variant="ghost" className="h-auto max-w-full justify-start truncate p-0 text-left font-semibold" onClick={() => setSelectedRunId(row.run.id)}>{row.run.run_name}</Button>
+                      <Link className="block truncate text-xs text-muted-foreground hover:text-foreground" title={row.sample.name} to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.sample.name}</Link>
                     </td>
-                    <td className="max-w-[130px] truncate px-2 py-2">
-                      <Link className="font-semibold" title={row.sample.name} to={`/projects/${projectId}/samples/${row.sample.id}`} onClick={(event) => event.stopPropagation()}>
-                        {row.sample.name}
-                      </Link>
+                    <td className="min-w-0 px-2 py-2">
+                      <div className="truncate font-mono text-xs" title={row.raw_file?.filename || row.run.expected_filename || ""}>{row.raw_file?.filename || row.run.expected_filename || "Awaiting upload"}</div>
                     </td>
-                    <td className="px-2 py-2">{row.raw_file ? <StatusBadge status={row.raw_file.status} /> : <span className="text-muted-foreground">Missing</span>}</td>
-                    <td className="px-2 py-2"><StatusBadge status={row.run.status} /></td>
-                    <td className="px-2 py-2">{row.processing_job ? <StatusBadge status={row.processing_job.status} /> : <span className="text-muted-foreground">Not queued</span>}</td>
-                    <td className="px-2 py-2">{row.stats.reported_protein_count || row.stats.protein_quant_count || "-"}</td>
-                    <td className="hidden px-2 py-2 lg:table-cell">{row.stats.reported_peptide_count || row.stats.peptide_quant_count || "-"}</td>
-                    <td className="hidden px-2 py-2 xl:table-cell">{row.stats.ms1_feature_count || row.stats.indexed_ms1_spectra_count || 0} / {row.stats.ms2_spectra_count || row.stats.indexed_ms2_spectra_count || 0}</td>
-                    <td className="hidden whitespace-nowrap px-2 py-2 xl:table-cell">{formatDate(row.run.updated_at)}</td>
+                    <td className="px-2 py-2"><StatusBadge status={runProgressStatus(row)} /></td>
+                    <td className="px-2 py-2 font-semibold">{row.stats.reported_protein_count || row.stats.protein_quant_count || "—"}</td>
                     <td className="px-2 py-2">
-                      <Button size="sm" variant="secondary" onClick={(event) => { event.stopPropagation(); startEdit(row); }}>
+                      <Button size="sm" variant="secondary" onClick={() => startEdit(row)}>
                         <Settings2 className="h-3.5 w-3.5" />
-                        Edit
+                        Edit Run
                       </Button>
                     </td>
                   </tr>
                 ))}
-                {!runs.length ? (
-                  <tr>
-                    <td className="px-3 py-8 text-center text-muted-foreground" colSpan={12}>
-                      Import a worklist to establish the planned LC-MS runs for this project.
-                    </td>
-                  </tr>
-                ) : null}
+                {!runs.length ? <tr><td className="px-3 py-8 text-center text-muted-foreground" colSpan={7}>Import a worklist to establish the planned LC-MS runs for this project.</td></tr> : null}
               </tbody>
             </table>
           </div>

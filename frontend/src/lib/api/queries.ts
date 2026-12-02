@@ -44,6 +44,7 @@ import type {
   ProjectMemberDirectory,
   ProcessingPipeline,
   Project,
+  ProjectPortfolioOverview,
   ProjectQuickStartPayload,
   ProjectQuickStartResponse,
   ProjectResearcherStatus,
@@ -192,6 +193,10 @@ export function acceptInvitation(payload: { uid: string; token: string; password
 
 export function fetchProjects(params?: ListParams): Promise<Paginated<Project>> {
   return paginatedResource<Project>("/projects/", { ordering: "-updated_at", ...params });
+}
+
+export function fetchProjectPortfolio(): Promise<ProjectPortfolioOverview> {
+  return getResource<ProjectPortfolioOverview>("/projects/portfolio/");
 }
 
 export function fetchAnalysisPresets(params?: ListParams): Promise<Paginated<AnalysisPreset>> {
@@ -622,7 +627,17 @@ export type AgentProvisioningCreated = {
   engine?: string;
   token: string;
   provisioning_status: "pending" | "ready";
-  instructions: { api_url: string; install_and_check: string; after_ready: string };
+  instructions: {
+    api_url: string;
+    install_and_check: string;
+    after_ready: string;
+    runtime?: "docker" | "host";
+    samba?: {
+      server: string;
+      shares: { raw: string; results: string; shared: string };
+      roots: { raw: string; results: string; shared: string };
+    };
+  };
 };
 
 export function fetchAgentProvisioning(): Promise<AgentProvisioningIndex> {

@@ -346,7 +346,6 @@ export default function AdminDashboardPage() {
         description="System-wide operations across projects, watcher intake, raw storage, processing, QC, system readiness, and node health."
         actions={
           <>
-            <StatusBadge status={healthBadgeStatus(systemStatus)} />
             <Button asChild variant="secondary">
               <Link to="/admin/nodes?view=compute&type=processor">
                 <Server className="h-4 w-4" />

@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { ArrowLeft, BarChart3, ExternalLink, FlaskConical, HardDrive, Loader2 } from "lucide-react";
+import { ArrowLeft, BarChart3, Download, ExternalLink, FlaskConical, HardDrive, Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
@@ -326,7 +326,7 @@ export default function SampleReportPage() {
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
                       <div>{formatBytes(rawFile.size_bytes)}</div>
-                      {fileLink(rawFile.storage_path, "break-all", `/raw-files/${rawFile.id}/download/`)}
+                      {fileLink(rawFile.storage_path, "break-all", `/raw-files/${rawFile.id}/download/`, rawFile.filename)}
                     </div>
                   </div>
                 ))}
@@ -417,7 +417,7 @@ export default function SampleReportPage() {
               <div className="mt-2 grid gap-1 text-xs text-muted-foreground">
                 <span>Expected: {row.run.expected_filename || "-"}</span>
                 <span>Raw file: {row.raw_file?.filename ?? "missing"}</span>
-                <span className="break-all">Storage: {fileLink(row.raw_file?.storage_path ?? "-", "", row.raw_file ? `/raw-files/${row.raw_file.id}/download/` : undefined)}</span>
+                <span className="break-all">Raw file: {row.raw_file ? fileLink(row.raw_file.storage_path, "", `/raw-files/${row.raw_file.id}/download/`, row.raw_file.filename) : "missing"}</span>
               </div>
               {row.raw_file ? (
                 <Button asChild className="mt-3" size="sm" variant="secondary">
@@ -453,24 +453,32 @@ function ResultLine({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function fileLink(value: string, className = "", downloadHref?: string) {
-  const href = downloadHref || fileHref(value);
+function fileLink(value: string, className = "", downloadHref?: string, preferredFilename?: string) {
+  const href = downloadHref ? `/api${downloadHref}` : fileHref(value);
   if (!href) {
-    return <span className={`break-all ${className}`.trim()}>{value}</span>;
+    return <span className={`break-all ${className}`.trim()} title={value}>{displayFilename(value)}</span>;
   }
+  const label = downloadHref ? displayFilename(preferredFilename || value) : value;
 
   return (
     <a
       className={`inline-flex items-center gap-1 break-all font-medium text-primary underline decoration-dotted underline-offset-4 hover:text-primary/80 ${className}`.trim()}
       href={href}
-      rel="noreferrer"
-      target="_blank"
+      rel={downloadHref ? undefined : "noreferrer"}
+      target={downloadHref ? undefined : "_blank"}
       title={value}
     >
-      <span>{value}</span>
-      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+      <span>{label}</span>
+      {downloadHref ? <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
     </a>
   );
+}
+
+function displayFilename(value: string) {
+  const basename = value.split(/[\\/]/).filter(Boolean).at(-1) ?? value;
+  return basename
+    .replace(/^(?:[a-f0-9]{64}|[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})[_-]/i, "")
+    || basename;
 }
 
 function artifactLink(summary: RunSummary | undefined, artifactType: string, role?: string, fallback?: string) {

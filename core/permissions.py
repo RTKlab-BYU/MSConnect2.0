@@ -23,6 +23,11 @@ def user_role(user) -> str:
     return UserRole.RESEARCHER
 
 
+def is_portfolio_reviewer(user) -> bool:
+    """Whether the user's PI role is a read-only, cross-project reviewer role."""
+    return user_role(user) == UserRole.PI
+
+
 def active_lab_ids(user):
     if not user or not user.is_authenticated:
         return []

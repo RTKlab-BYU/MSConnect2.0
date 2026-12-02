@@ -22,6 +22,30 @@ export type Project = {
   updated_at: string;
 };
 
+export type ProjectPortfolioItem = {
+  id: EntityId;
+  code: string;
+  title: string;
+  status: Project["status"];
+  lab_name: string;
+  pi_name: string;
+  run_count: number;
+  uploaded_file_count: number;
+  processed_run_count: number;
+  active_job_count: number;
+  failed_job_count: number;
+  updated_at: string;
+};
+
+export type ProjectPortfolioOverview = {
+  project_count: number;
+  run_count: number;
+  uploaded_file_count: number;
+  active_job_count: number;
+  failed_job_count: number;
+  results: ProjectPortfolioItem[];
+};
+
 export type AnalysisPreset = {
   id: EntityId;
   code: string;

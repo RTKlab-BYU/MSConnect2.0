@@ -216,6 +216,14 @@ function NodeAdminCard({
   const control = node.active_control ?? {};
   const controlCommand = typeof control.command === "string" ? control.command : "";
   const controlStatus = typeof control.status === "string" ? control.status : "";
+  const diannInstallations = Array.isArray(node.settings.diann_installations)
+    ? node.settings.diann_installations.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    : [];
+  const diannInstallSummary = diannInstallations.length
+    ? diannInstallations.map((item) => `${String(item.version ?? "unknown")}: ${String(item.wsl_executable ?? item.windows_executable ?? "path unavailable")}`).join("; ")
+    : Array.isArray(node.settings.diann_available_versions)
+      ? node.settings.diann_available_versions.map(String).join(", ")
+      : "Not reported";
 
   return (
     <Card>
@@ -245,6 +253,7 @@ function NodeAdminCard({
           <InfoBlock label="Endpoint" value={node.endpoint_url || "-"} />
           <InfoBlock label="Image / Install" value={node.container_image || "-"} />
           {!isWatcher ? <InfoBlock label="Engine profile" value={engineProfile(node)} /> : null}
+          {!isWatcher && node.node_type.toLowerCase().includes("diann") ? <InfoBlock label="DIA-NN installations" value={diannInstallSummary} /> : null}
           <InfoBlock label="IP Address" value={node.ip_address || "-"} />
           <InfoBlock label="Shared Storage" value={stringSetting(node.settings.processor_shared_storage_root) || stringSetting(node.settings.results_root) || "-"} />
           <InfoBlock label="Raw Storage" value={stringSetting(node.settings.raw_file_storage_root) || "-"} />

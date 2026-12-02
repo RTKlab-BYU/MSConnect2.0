@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$EnvFile,
     [Parameter(Mandatory = $true)] [string]$WslProjectDir,
     [string]$Distro = "Ubuntu",
-    [ValidateSet("check", "run", "once")] [string]$Action = "run"
+    [ValidateSet("check", "run", "once", "discover")] [string]$Action = "run"
 )
 
 $ErrorActionPreference = "Stop"

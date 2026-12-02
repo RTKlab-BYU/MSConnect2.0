@@ -30,6 +30,18 @@ class AgentApiClient:
             },
         )
 
+    def report_diann_inventory(self, *, name: str, installations: list[dict], metadata=None, settings=None):
+        return self._request(
+            "POST",
+            "/agents/diann-inventory/",
+            {
+                "name": name,
+                "installations": installations,
+                "metadata": metadata or {},
+                "settings": settings or {},
+            },
+        )
+
     def ping(self):
         return self._request("GET", "/agents/ping/")
 
