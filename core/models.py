@@ -1198,6 +1198,19 @@ class ProcessingJobArtifact(TimestampedModel):
         return f"{self.job_id} {self.artifact_type}"
 
 
+class HyeMatrixResult(TimestampedModel):
+    a_job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="+")
+    b_job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="+")
+    a_finished_at = models.DateTimeField()
+    b_finished_at = models.DateTimeField()
+    result = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("a_job", "b_job"), name="uniq_hye_matrix_job_pair"),
+        ]
+
+
 class AnalysisBatch(TimestampedModel):
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="analysis_batches")
     experiment = models.ForeignKey(Experiment, on_delete=models.CASCADE, related_name="analysis_batches")

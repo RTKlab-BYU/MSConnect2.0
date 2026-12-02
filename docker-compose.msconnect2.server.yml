@@ -280,6 +280,21 @@ services:
       web:
         condition: service_healthy
 
+  hye-worker:
+    image: ${MSCONNECT_IMAGE:-msconnect:local}
+    restart: unless-stopped
+    command: ["python", "manage.py", "process_hye_matrices", "--loop"]
+    env_file:
+      - .env
+    environment:
+      RESULTS_ROOT: ${RESULTS_ROOT:-/data/results}
+    volumes:
+      - ${MSCONNECT_DATA_HOST_PATH:-./data}:/app/data
+      - ${RESULTS_HOST_PATH:-./results}:/data/results:ro
+    depends_on:
+      web:
+        condition: service_healthy
+
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped

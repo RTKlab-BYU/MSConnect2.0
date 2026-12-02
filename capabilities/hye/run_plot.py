@@ -23,6 +23,7 @@ def generate_plots(db_path, output_dir, data_dir=None, start_time=None, end_time
     print("=== Generating HYE visualizations ===")
     plot_paths = [
         visualizer.create_all_pair_boxplots(start_time, end_time),
+        visualizer.create_species_grouped_boxplots(start_time, end_time),
         visualizer.create_peptide_count_plot(start_time, end_time),
         visualizer.create_protein_count_plot(start_time, end_time),
         # visualizer.create_longitudinal_plot_like_example(start_time, end_time),

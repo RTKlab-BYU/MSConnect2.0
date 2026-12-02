@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
 from core.models import DeploymentSetting
+
+DIA_NN_MATRIX_FILENAME = re.compile(r"\.(pg|pr)_matrix(?:_[^.]+)?\.tsv$", re.IGNORECASE)
 
 PERFORMANCE_SETTING_KEYS = {"threads", "temp"}
 EXPERIMENTAL_SETTING_KEYS = {

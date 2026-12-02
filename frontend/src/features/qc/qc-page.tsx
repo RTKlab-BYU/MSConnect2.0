@@ -11,9 +11,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { HyeAnalyticsCharts } from "@/features/qc/hye-analytics-charts";
+import { HyeRunExplorer } from "@/features/qc/hye-run-explorer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fetchAcquisitions,
+  fetchCurrentUser,
   fetchExperiments,
   fetchProjects,
   fetchQcDetails,
@@ -38,6 +40,15 @@ export default function QcPage() {
   const start = searchParams.get("start") ?? "";
   const end = searchParams.get("end") ?? "";
   const metric = searchParams.get("metric") ?? "score";
+
+  const currentUserQuery = useQuery({
+    queryKey: queryKeys.currentUser(),
+    queryFn: fetchCurrentUser,
+  });
+  const currentUser = currentUserQuery.data;
+  const canViewHyeDatabase = Boolean(
+    currentUser?.is_superuser || currentUser?.global_role === "admin" || currentUser?.global_role === "pi",
+  );
 
   function updateParam(key: string, value: string) {
     const next = new URLSearchParams(searchParams);
@@ -122,7 +133,7 @@ export default function QcPage() {
       <PageHero
         eyebrow="Assay health"
         title="QC"
-        description={program === "hye" ? "Projects with HYE controls. Select a project to review its pair summary and sequence files." : program === "prtc" ? "Continuous Skyline monitoring for the PRTC peptide standard." : "Single-run instrument health from Bruker BPC and TIC chromatograms."}
+        description={program === "hye" ? "Review HYE database runs and project-linked HYE quality results." : program === "prtc" ? "Continuous Skyline monitoring for the PRTC peptide standard." : "Single-run instrument health from Bruker BPC and TIC chromatograms."}
         actions={
           <>
             <StatusBadge status="qc" />
@@ -219,6 +230,7 @@ export default function QcPage() {
         <TabsContent value="hye" className="mt-0 grid gap-4">
           {project === "all" ? (
             <section className="grid gap-3">
+              {canViewHyeDatabase ? <HyeRunExplorer /> : null}
               <div className="grid gap-1">
                 <h2 className="text-lg font-semibold">HYE projects</h2>
                 <p className="text-sm text-muted-foreground">Projects with tagged HYE pairs. Open one to review its summary and sequence files.</p>
@@ -239,9 +251,7 @@ export default function QcPage() {
                     </CardHeader>
                   </Card>
                 </Link>
-              )) : (
-                <Card><CardHeader><CardTitle>No HYE projects yet</CardTitle><CardDescription>{details?.empty_message || "Projects will appear after worklists with HYE samples are imported."}</CardDescription></CardHeader></Card>
-              )}
+              )) : <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">There are no project-linked HYE pairs. Administrators and PIs can review the shared HYE analysis database above.</p>}
             </section>
           ) : (
             <>

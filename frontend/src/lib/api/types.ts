@@ -1082,6 +1082,16 @@ export type HyeRunHistory = {
   }>;
 };
 
+export type HyeGraph = {
+  filename: string;
+  title: string;
+  url: string;
+};
+
+export type HyeGraphList = {
+  graphs: HyeGraph[];
+};
+
 export type QcOverview = {
   program: "hye" | "prtc" | "instrument";
   configured: boolean;

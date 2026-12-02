@@ -29,6 +29,7 @@ process DIANN_SEARCH {
 
     output:
     path 'report.parquet'
+    path 'report.*_matrix.tsv', optional: true
     path 'diann.log'
     path 'search-library.predicted.speclib', optional: true
     path 'library-build.parquet', optional: true

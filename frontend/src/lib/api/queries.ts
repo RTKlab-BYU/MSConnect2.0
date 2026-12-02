@@ -22,6 +22,7 @@ import type {
   Lab,
   FindingsWorkspaceResponse,
   HyeRunHistory,
+  HyeGraphList,
   DirectUploadSession,
   FileMatchException,
   InstrumentConfiguration,
@@ -112,6 +113,7 @@ export const queryKeys = {
   qcOverview: (params?: ListParams) => ["qc", "overview", params] as const,
   qcDetails: (params?: ListParams) => ["qc", "details", params] as const,
   hyeRunHistory: (params?: ListParams) => ["qc", "hye-runs", params] as const,
+  hyeGraphs: () => ["qc", "hye-graphs"] as const,
   intakeRequests: (params?: ListParams) => ["intake-requests", params] as const,
   intakeMetrics: () => ["intake-requests", "metrics"] as const,
 };
@@ -636,4 +638,12 @@ export function fetchHyeRunHistory(params?: ListParams): Promise<HyeRunHistory> 
     if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
   });
   return getResource<HyeRunHistory>(`/qc/hye-runs/${query.toString() ? `?${query}` : ""}`);
+}
+
+export function fetchHyeGraphs(): Promise<HyeGraphList> {
+  return getResource<HyeGraphList>("/capabilities/hye/graphs/");
+}
+
+export function generateHyeGraphs(): Promise<{ stage: string; graph_paths: string[] }> {
+  return postResource<{ stage: string; graph_paths: string[] }>("/capabilities/hye/pipeline/", { stage: "graphs" });
 }

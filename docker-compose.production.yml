@@ -89,3 +89,15 @@ services:
     environment:
       DJANGO_DEBUG: "0"
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in the deployment env file}
+
+  hye-worker:
+    image: ${MSCONNECT_IMAGE:?Set MSCONNECT_IMAGE to an approved release image}
+    environment:
+      DJANGO_DEBUG: "0"
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in the deployment env file}
+      DJANGO_DB_ENGINE: django.db.backends.postgresql
+      DJANGO_DB_HOST: postgres
+      DJANGO_DB_PORT: "5432"
+      DJANGO_DB_NAME: ${DJANGO_DB_NAME:-msconnect}
+      DJANGO_DB_USER: ${DJANGO_DB_USER:-msconnect}
+      DJANGO_DB_PASSWORD: ${DJANGO_DB_PASSWORD:?Set DJANGO_DB_PASSWORD in the deployment env file}

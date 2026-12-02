@@ -1,16 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw, Search } from "lucide-react";
 import { useState } from "react";
 
 import { MetricCard } from "@/components/layout/page-section";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { fetchHyeRunHistory, queryKeys } from "@/lib/api/queries";
+import { fetchHyeGraphs, fetchHyeRunHistory, generateHyeGraphs, queryKeys } from "@/lib/api/queries";
 import { formatDate } from "@/lib/format";
 
 export function HyeRunExplorer() {
+  const queryClient = useQueryClient();
   const [filters, setFilters] = useState({ start: "", end: "", time_from: "", time_to: "", tag: "all", concentration: "all", search: "" });
   const params = {
     ...filters,
@@ -24,6 +26,16 @@ export function HyeRunExplorer() {
   });
   const history = historyQuery.data;
   const summary = history?.summary;
+  const graphsQuery = useQuery({
+    queryKey: queryKeys.hyeGraphs(),
+    queryFn: fetchHyeGraphs,
+    refetchInterval: 60_000,
+  });
+  const graphs = graphsQuery.data?.graphs ?? [];
+  const generateGraphsMutation = useMutation({
+    mutationFn: generateHyeGraphs,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.hyeGraphs() }),
+  });
 
   function update(key: keyof typeof filters, value: string) {
     setFilters((current) => ({ ...current, [key]: value }));
@@ -34,7 +46,7 @@ export function HyeRunExplorer() {
       <Card>
         <CardHeader>
           <CardTitle>HYE run history</CardTitle>
-          <CardDescription>Browse instrument acquisitions and their paired protein-ratio health from the HYE analysis database.</CardDescription>
+          <CardDescription>Browse shared HYE acquisitions and paired protein-ratio health from the HYE analysis database.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <div className="relative md:col-span-2">
@@ -107,6 +119,59 @@ export function HyeRunExplorer() {
           </Card>
         </>
       ) : null}
+
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Generated HYE graphs</CardTitle>
+            <CardDescription>Plots saved from the HYE analysis database.</CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={generateGraphsMutation.isPending}
+            onClick={() => generateGraphsMutation.mutate()}
+          >
+            <RefreshCw className={`mr-2 h-4 w-4 ${generateGraphsMutation.isPending ? "animate-spin" : ""}`} />
+            {generateGraphsMutation.isPending ? "Generating…" : "Generate / refresh graphs"}
+          </Button>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          {generateGraphsMutation.isError ? (
+            <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+              {generateGraphsMutation.error.message || "Could not generate HYE graphs."}
+            </p>
+          ) : null}
+          {graphsQuery.isError ? (
+            <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+              Could not load the HYE graph list.
+            </p>
+          ) : null}
+          {graphsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading graphs…</p> : null}
+          {graphs.length ? (
+            <div className="grid min-w-0 grid-cols-1 gap-6">
+              {graphs.map((graph) => (
+                <a
+                  key={graph.filename}
+                  href={graph.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`Open full-size ${graph.title}`}
+                  className="block overflow-hidden rounded-xl border bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                >
+                  <img className="block h-auto w-full" src={graph.url} alt={graph.title} loading="lazy" />
+                </a>
+              ))}
+            </div>
+          ) : null}
+          {!graphsQuery.isLoading && !graphsQuery.isError && !graphs.length ? (
+            <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+              No graphs have been generated yet. Generate them after HYE data has been ingested.
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
     </div>
   );
 }

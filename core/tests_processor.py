@@ -4,13 +4,14 @@ import sys
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from core.agents.processor import prepare_job_execution
+from core.management.commands.run_processor_agent import Command as ProcessorCommand
 from core.management.commands.run_processor_agent import _detect_engine_failure
 from core.management.commands.run_watcher_agent import _acquisition_fingerprint
 from core.models import (
@@ -689,6 +690,35 @@ class ProcessorAdapterTests(SimpleTestCase):
 
 
 class ProcessorAgentFailureTests(SimpleTestCase):
+    def test_retry_does_not_register_unchanged_hye_matrices(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            job = {
+                "id": 17,
+                "metadata": {"hye_matrix_output": True},
+                "raw_file": {"storage_path": str(root / "sample.raw")},
+                "pipeline": {"parameters": {"command": [sys.executable, "-V"]}},
+            }
+            execution = prepare_job_execution(job, results_root=root)
+            stale = execution.results_dir / "report.pg_matrix.tsv"
+            fresh = execution.results_dir / "report.pr_matrix.tsv"
+            stale.write_text("prior attempt", encoding="utf-8")
+
+            def run_engine(*args, **kwargs):
+                fresh.write_text("current attempt", encoding="utf-8")
+                process = Mock()
+                process.poll.return_value = process.wait.return_value = 0
+                return process
+
+            client = Mock()
+            with patch("core.management.commands.run_processor_agent.subprocess.Popen", side_effect=run_engine):
+                ProcessorCommand()._run_job(
+                    job, execution, client, agent_name="test", node_type="diann", control_state="active",
+                )
+            paths = {artifact["path"] for artifact in client.complete_job.call_args.args[1]["artifacts"]}
+            self.assertIn(str(fresh), paths)
+            self.assertNotIn(str(stale), paths)
+
     def test_preparation_failure_reports_the_active_lease_token(self):
         job = {"id": 88, "lease_token": "active-lease", "metadata": {}}
         captured = {}

@@ -366,12 +366,16 @@ class AnalysisClass:
     
     def process_protein_files(self, pair_df):
         """Process wide tables and individual per-run protein matrices."""
-        tsv_files = glob.glob(os.path.join(self.input_dir, "*.tsv"))
+        tsv_files = sorted(glob.glob(os.path.join(self.input_dir, "*.tsv")))
 
         all_protein_ratios, all_pair_stats = self._process_individual_pg_matrices(tsv_files, pair_df)
         
         for file_path in tsv_files:
             file_name = os.path.basename(file_path)
+            # Precursor matrices also contain Protein.Group annotations.
+            # They must never enter either protein-analysis path.
+            if ".pr_matrix" in file_name.lower():
+                continue
             
             try:
                 # Detect encoding and read file
@@ -440,7 +444,12 @@ class AnalysisClass:
     def _process_individual_pg_matrices(self, tsv_files, pair_df):
         """Join single-run PG matrices by Protein.Group and calculate pair ratios."""
         run_tables = {}
-        for file_path in tsv_files:
+        run_sources = {}
+        for file_path in sorted(tsv_files):
+            # Identify the matrix type by its export name, not Protein.Group:
+            # DIA-NN precursor matrices carry that annotation too.
+            if ".pg_matrix" not in os.path.basename(file_path).lower():
+                continue
             try:
                 with open(file_path, 'rb') as handle:
                     encoding = (chardet.detect(handle.read())['encoding'] if chardet else None) or 'utf-8'
@@ -452,7 +461,14 @@ class AnalysisClass:
             raw_columns = self._raw_matrix_columns(frame.columns)
             if 'Protein.Group' not in frame.columns or len(raw_columns) != 1:
                 continue
-            run_tables[self._normalize_matrix_run(raw_columns[0])] = (frame, raw_columns[0])
+            run_key = self._normalize_matrix_run(raw_columns[0])
+            if run_key in run_tables:
+                raise ValueError(
+                    f"Multiple protein matrices found for {run_key}: "
+                    f"{run_sources[run_key]} and {file_path}"
+                )
+            run_tables[run_key] = (frame, raw_columns[0])
+            run_sources[run_key] = file_path
 
         all_protein_ratios, all_pair_stats = [], []
         if not run_tables:

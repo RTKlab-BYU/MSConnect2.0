@@ -12,7 +12,7 @@ OUTPUT_DIR = os.environ.get(
     if "HYE_BASE_DIR" in os.environ
     else os.path.join(INPUT_DIR, "output"),
 )
-DB_PATH = os.environ.get("HYE_DB_PATH", os.path.join(OUTPUT_DIR, "protein_analysis.db"))
+DB_PATH = os.environ.get("HYE_DB_PATH") or os.path.join(OUTPUT_DIR, "protein_analysis.db")
 TARGET_CONCENTRATIONS = [
     value.strip()
     for value in os.environ.get("HYE_TARGET_CONCENTRATIONS", "5ng,250pg,10ng").split(",")

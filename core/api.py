@@ -37,6 +37,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from capabilities.hye.live import matrix_artifacts
 from core.processing.diann import (
     build_diann_command_options,
     normalize_diann_settings,
@@ -90,6 +91,7 @@ from .models import (
     Experiment,
     Facility,
     FileMatchException,
+    HyeMatrixResult,
     HyeTargetProfile,
     Instrument,
     InstrumentConfiguration,
@@ -2206,6 +2208,15 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
             pipeline_parameters = {**pipeline_parameters, "input_files": resolved_inputs}
             job_metadata["input_files"] = resolved_inputs
             job_metadata["input_file_checksums"] = resolved_checksums
+    if (
+        worklist_entry
+        and worklist_entry.hye_pair_label
+        and (worklist_entry.file_role == RunFileRole.HYE or worklist_entry.qc_program == QcProgram.HYE)
+        and job_metadata.get("job_kind") != "experiment_rollup"
+        and _required_engine_for_job(job) in {"diann", "dia-nn"}
+    ):
+        pipeline_parameters = {**pipeline_parameters, "matrices": True}
+        job_metadata["hye_matrix_output"] = True
     return {
         "id": job.id,
         "status": job.status,
@@ -3660,9 +3671,23 @@ class QcApiMixin:
             "run__configuration",
             "run__configuration__lc_instrument",
             "run__configuration__ms_instrument",
-        )
-        complete_jobs = {job.run_id: job for job in complete_jobs_queryset}
-        quant_job_ids = [job.id for job in complete_jobs.values()]
+        ).order_by(F("finished_at").desc(nulls_last=True), "-pk")
+        matrix_job_ids = set(matrix_artifacts().filter(job__run_id__in=run_ids).values_list("job_id", flat=True))
+        complete_jobs = {}
+        matrix_jobs = {}
+        for job in complete_jobs_queryset:
+            if is_spectra_conversion_job(job) or (job.metadata or {}).get("job_kind") == "experiment_rollup":
+                continue
+            if job.pk in matrix_job_ids or _required_engine_for_job(job) in {"diann", "dia-nn"}:
+                matrix_jobs.setdefault(job.run_id, job)
+            else:
+                complete_jobs.setdefault(job.run_id, job)
+        matrix_job_ids = [job.pk for job in matrix_jobs.values()]
+        matrix_results = {
+            (row.a_job_id, row.b_job_id, row.a_finished_at, row.b_finished_at): row.result
+            for row in HyeMatrixResult.objects.filter(a_job_id__in=matrix_job_ids, b_job_id__in=matrix_job_ids)
+        }
+        quant_job_ids = [job.id for run_id, job in complete_jobs.items() if run_id not in matrix_jobs]
         quants = ProteinQuant.objects.filter(job_id__in=quant_job_ids).select_related("protein")
         quant_map = {}
         protein_entities_by_job = {}
@@ -3716,8 +3741,16 @@ class QcApiMixin:
                 pair_entries = entries_by_label.get(label, {})
                 a_entry = pair_entries.get("HYE-A")
                 b_entry = pair_entries.get("HYE-B")
-                a_job = complete_jobs.get(a_entry.run_id) if a_entry else None
-                b_job = complete_jobs.get(b_entry.run_id) if b_entry else None
+                a_run_id = a_entry.run_id if a_entry else None
+                b_run_id = b_entry.run_id if b_entry else None
+                use_matrices = a_run_id in matrix_jobs or b_run_id in matrix_jobs
+                jobs = matrix_jobs if use_matrices else complete_jobs
+                a_job = jobs.get(a_run_id)
+                b_job = jobs.get(b_run_id)
+                matrix_result = {}
+                if use_matrices and a_job and b_job:
+                    matrix_result = matrix_results.get((a_job.id, b_job.id, a_job.finished_at, b_job.finished_at), {})
+                matrix_ratios = matrix_result.get("log2_ratios", {})
                 a_machine = _machine_identity_for_run(a_entry.run if a_entry else None)
                 b_machine = _machine_identity_for_run(b_entry.run if b_entry else None)
                 if a_machine["machine_key"] == b_machine["machine_key"]:
@@ -3732,27 +3765,33 @@ class QcApiMixin:
                 )
 
                 organism_rows = []
-                pair_state = "pass"
-                pair_complete = bool(a_job and b_job)
+                pair_state = "incomplete" if use_matrices and not matrix_result else "pass"
+                pair_complete = bool(matrix_result) if use_matrices else bool(a_job and b_job)
                 shared_total_n = 0
 
                 for organism, target in targets.items():
-                    a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
-                    b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
-                    shared_accessions = sorted(set(a_values).intersection(b_values))
-                    a_log2 = [
-                        math.log2(a_values[accession]) for accession in shared_accessions if a_values[accession] > 0
-                    ]
-                    b_log2 = [
-                        math.log2(b_values[accession]) for accession in shared_accessions if b_values[accession] > 0
-                    ]
-                    median_a = round(median(a_log2), 2) if a_log2 else None
-                    median_b = round(median(b_log2), 2) if b_log2 else None
-                    observed_ratio = (
-                        round(2 ** (median_b - median_a), 2)
-                        if median_a is not None and median_b is not None
-                        else None
-                    )
+                    if use_matrices:
+                        median_a = median_b = None
+                        observed_ratio = matrix_result.get("median_b_over_a", {}).get(organism)
+                        shared_n = len(matrix_ratios.get(organism, []))
+                    else:
+                        a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
+                        b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
+                        shared_accessions = sorted(set(a_values).intersection(b_values))
+                        a_log2 = [
+                            math.log2(a_values[accession]) for accession in shared_accessions if a_values[accession] > 0
+                        ]
+                        b_log2 = [
+                            math.log2(b_values[accession]) for accession in shared_accessions if b_values[accession] > 0
+                        ]
+                        median_a = round(median(a_log2), 2) if a_log2 else None
+                        median_b = round(median(b_log2), 2) if b_log2 else None
+                        observed_ratio = (
+                            round(2 ** (median_b - median_a), 2)
+                            if median_a is not None and median_b is not None
+                            else None
+                        )
+                        shared_n = len(shared_accessions)
                     ideal_ratio = round(target["b"] / target["a"], 2)
                     deviation = (
                         round(abs(observed_ratio - ideal_ratio) / ideal_ratio, 2)
@@ -3777,7 +3816,6 @@ class QcApiMixin:
                     if observed_ratio is None:
                         pair_complete = False
 
-                    shared_n = len(shared_accessions)
                     shared_total_n += shared_n
                     organism_rows.append(
                         {
@@ -3812,14 +3850,17 @@ class QcApiMixin:
 
                 pair_key = f"{worklist.id}:{label}"
                 pair_graph_label = f"{worklist.name} · {label}"
-                for organism in targets:
-                    a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
-                    b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
-                    ratio_values = [
-                        math.log2(a_values[accession]) - math.log2(b_values[accession])
-                        for accession in set(a_values).intersection(b_values)
-                        if a_values[accession] > 0 and b_values[accession] > 0
-                    ]
+                for organism in matrix_ratios if use_matrices else targets:
+                    if use_matrices:
+                        ratio_values = matrix_ratios[organism]
+                    else:
+                        a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
+                        b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
+                        ratio_values = [
+                            math.log2(a_values[accession]) - math.log2(b_values[accession])
+                            for accession in set(a_values).intersection(b_values)
+                            if a_values[accession] > 0 and b_values[accession] > 0
+                        ]
                     box = _hye_boxplot_summary(ratio_values)
                     if box:
                         protein_ratio_boxes.append(
@@ -3831,14 +3872,14 @@ class QcApiMixin:
                             }
                         )
 
-                a_proteins = protein_entities_by_job.get(getattr(a_job, "id", None), set())
-                b_proteins = protein_entities_by_job.get(getattr(b_job, "id", None), set())
-                a_peptides = peptide_entities_by_job.get(getattr(a_job, "id", None), set())
-                b_peptides = peptide_entities_by_job.get(getattr(b_job, "id", None), set())
-                entity_count_series.append(
-                    {
-                        "pair_key": pair_key,
-                        "pair_label": pair_graph_label,
+                if matrix_result:
+                    counts = matrix_result["counts"]
+                elif not use_matrices:
+                    a_proteins = protein_entities_by_job.get(getattr(a_job, "id", None), set())
+                    b_proteins = protein_entities_by_job.get(getattr(b_job, "id", None), set())
+                    a_peptides = peptide_entities_by_job.get(getattr(a_job, "id", None), set())
+                    b_peptides = peptide_entities_by_job.get(getattr(b_job, "id", None), set())
+                    counts = {
                         "protein_hyea_count": len(a_proteins),
                         "protein_shared_count": len(a_proteins.intersection(b_proteins)),
                         "protein_hyeb_count": len(b_proteins),
@@ -3846,7 +3887,10 @@ class QcApiMixin:
                         "peptide_shared_count": len(a_peptides.intersection(b_peptides)),
                         "peptide_hyeb_count": len(b_peptides),
                     }
-                )
+                else:
+                    counts = None
+                if counts is not None:
+                    entity_count_series.append({"pair_key": pair_key, "pair_label": pair_graph_label, **counts})
 
                 a_raw_file = raw_files_by_run.get(a_entry.run_id) if a_entry else None
                 b_raw_file = raw_files_by_run.get(b_entry.run_id) if b_entry else None

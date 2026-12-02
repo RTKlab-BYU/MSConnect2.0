@@ -1,5 +1,6 @@
 # visualization_class.py
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 import seaborn as sns
 import pandas as pd
 import numpy as np
@@ -31,9 +32,9 @@ class ProteinVisualizer:
 
         # Consistent colors (Human, Yeast, Ecoli)
         self.species_colors = {
-            'Human': '#4169E1',   # Royal blue
-            'Yeast': '#32CD32',   # Lime green
-            'Ecoli': '#DC143C'    # Crimson red
+            'Human': '#4F6BED',   # Indigo
+            'Yeast': '#159D82',   # Teal
+            'Ecoli': '#DD6475'    # Rose
         }
         self.species_markers = {
             'Human': 'o',   # circle
@@ -44,6 +45,30 @@ class ProteinVisualizer:
         # Create output directories
         os.makedirs(self.output_dir, exist_ok=True)
         os.makedirs(os.path.join(self.output_dir, "longitudinal"), exist_ok=True)
+
+    @staticmethod
+    def _style_plot_axes(ax):
+        """Apply the shared export theme locally to each chart."""
+        ax.figure.set_facecolor('white')
+        ax.set_facecolor('white')
+        ax.set_axisbelow(True)
+        ax.grid(False)
+        ax.yaxis.grid(True, color='#E7EBF2', linewidth=0.8)
+        for side in ('top', 'right', 'left'):
+            ax.spines[side].set_visible(False)
+        ax.spines['bottom'].set_color('#DCE2EC')
+        ax.tick_params(axis='both', which='both', length=0, colors='#65748B',
+                       labelsize=10, pad=10)
+        ax.yaxis.label.set_color('#65748B')
+        ax.yaxis.label.set_size(11)
+        ax.yaxis.labelpad = 14
+
+    @staticmethod
+    def _plot_heading(fig, title, subtitle):
+        fig.text(0.09, 0.96, title, ha='left', va='top', fontsize=19,
+                 fontweight='bold', color='#17253D')
+        fig.text(0.09, 0.907, subtitle, ha='left', va='top', fontsize=10,
+                 color='#65748B')
 
     @staticmethod
     def _normalized_column_name(name):
@@ -134,11 +159,11 @@ class ProteinVisualizer:
             hyeb_ref = self._pair_matrix_ref(pair, 'hyeb')
             hyea_ids = run_entities.get(hyea_ref, run_entities.get(pair['hyea_file'], set()))
             hyeb_ids = run_entities.get(hyeb_ref, run_entities.get(pair['hyeb_file'], set()))
-            center = pair_idx * 3
+            center = pair_idx * 3 + 1
             points = [
-                (center, len(hyea_ids), 'A', 'HYEA'),
-                (center + 1, len(hyea_ids & hyeb_ids), 'Shared', 'Shared'),
-                (center + 2, len(hyeb_ids), 'B', 'HYEB'),
+                (center - 0.28, len(hyea_ids), 'A', 'HYEA'),
+                (center, len(hyea_ids & hyeb_ids), 'Shared', 'Shared'),
+                (center + 0.28, len(hyeb_ids), 'B', 'HYEB'),
             ]
             for x, y, label, category in points:
                 x_values.append(x)
@@ -146,24 +171,47 @@ class ProteinVisualizer:
                 labels.append(label)
                 categories.append(category)
 
-        colors = {'HYEA': '#4169E1', 'Shared': '#555555', 'HYEB': '#DC143C'}
+        colors = {'HYEA': '#4F6BED', 'Shared': '#159D82', 'HYEB': '#DD6475'}
         markers = {'HYEA': 'o', 'Shared': 'D', 'HYEB': '^'}
-        fig_width = max(10, min(28, len(pair_df) * 2.5))
-        fig, ax = plt.subplots(figsize=(fig_width, 6))
+        fig_width = max(11.5, len(pair_df) * 2.6)
+        fig, ax = plt.subplots(figsize=(fig_width, 7))
+        self._style_plot_axes(ax)
+        self._plot_heading(
+            fig, f'{entity_type.capitalize()} counts',
+            'Totals for each HYE pair · Shared counts are detected in both A and B',
+        )
+        # Soft panels mark each triplet without connecting independent counts.
+        for pair_idx in range(len(pair_df)):
+            center = pair_idx * 3 + 1
+            ax.axvspan(center - 1.15, center + 1.15, color='#F4F7FC',
+                       linewidth=0, zorder=0)
         for category in ['HYEA', 'Shared', 'HYEB']:
             indexes = [i for i, item in enumerate(categories) if item == category]
             ax.scatter([x_values[i] for i in indexes], [y_values[i] for i in indexes],
-                       color=colors[category], marker=markers[category], s=65, label=category)
+                       color=colors[category], marker=markers[category], s=105,
+                       edgecolors='white', linewidths=1.5, label=category, zorder=3)
+        for x, value in zip(x_values, y_values):
+            ax.annotate(f'{value:,}', (x, value), xytext=(0, 12),
+                        textcoords='offset points', ha='center', va='bottom',
+                        fontsize=10, fontweight='bold', color='#263750')
+        ax.set_ylim(0, max(1, max(y_values)) * 1.18)
+        ax.set_xlim(-0.4, (len(pair_df) - 1) * 3 + 2.4)
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f'{value:,.0f}'))
 
         # Three nested label tiers: sample identity, pair number, then day.
         ax.set_xticks(x_values)
         ax.set_xticklabels(labels, rotation=0, ha='center')
+        # Stagger the wider caption below A/B to keep compact triplets readable.
+        for tick_label, category in zip(ax.get_xticklabels(), categories):
+            if category == 'Shared':
+                tick_label.set_y(-0.055)
         for pair_idx in range(len(pair_df)):
             center = pair_idx * 3 + 1
             ax.text(
-                center, -0.14, f'HYE {pair_idx + 1}',
+                center, -0.21, f'HYE {pair_idx + 1}',
                 transform=ax.get_xaxis_transform(), ha='center', va='top',
-                fontsize=9, clip_on=False,
+                fontsize=11, fontweight='bold', color='#263750', clip_on=False,
             )
 
         day_groups = []
@@ -174,20 +222,23 @@ class ProteinVisualizer:
                 day_groups.append([day_label, pair_idx, pair_idx])
         for day_label, first_pair, last_pair in day_groups:
             group_center = ((first_pair * 3) + (last_pair * 3 + 2)) / 2
+            ax.plot([first_pair * 3 - 0.15, last_pair * 3 + 2.15],
+                    [-0.31, -0.31], transform=ax.get_xaxis_transform(),
+                    color='#DCE2EC', linewidth=1, clip_on=False)
             ax.text(
-                group_center, -0.29, day_label,
+                group_center, -0.35, day_label,
                 transform=ax.get_xaxis_transform(), ha='center', va='top',
-                fontsize=9, clip_on=False,
+                fontsize=10, color='#65748B', clip_on=False,
             )
 
         ax.set_xlabel('')
-        ax.set_ylabel(f'{entity_type.capitalize()} Total')
-        ax.set_title(f'{entity_type.capitalize()} Counts by HYE Pair', fontweight='bold')
-        ax.grid(True, alpha=0.3, axis='y')
-        ax.legend(title='Run')
-        fig.subplots_adjust(bottom=0.32)
+        ax.set_ylabel(f'{entity_type.capitalize()} total')
+        ax.legend(loc='lower left', bbox_to_anchor=(0, 1.07), ncol=3,
+                  frameon=False, fontsize=10, handletextpad=0.4,
+                  columnspacing=1.8, borderaxespad=0, labelcolor='#65748B')
+        fig.subplots_adjust(left=0.09, right=0.97, top=0.75, bottom=0.30)
         save_path = os.path.join(self.output_dir, f'{entity_type}_counts_by_pair.png')
-        fig.savefig(save_path, dpi=150, bbox_inches='tight')
+        fig.savefig(save_path, dpi=180, bbox_inches='tight', facecolor='white')
         plt.close(fig)
         print(f"✓ {entity_type.capitalize()} count plot saved to {save_path}")
         return save_path
@@ -201,10 +252,11 @@ class ProteinVisualizer:
     # -------------------------------------------------------------------------
     #  BOXPLOTS (with outlier removal option)
     # -------------------------------------------------------------------------
-    def create_all_pair_boxplots(self, start_time=None, end_time=None, remove_outliers=False):
+    def create_all_pair_boxplots(self, start_time=None, end_time=None, remove_outliers=False,
+                                 group_by='pair'):
         """
-        Create one grouped boxplot chart with one group per HYE pair and one
-        box per species in each group. Values are log2(HYEA/HYEB).
+        Create boxplots grouped by HYE pair or species.
+        Each box contains one pair/species distribution of log2(HYEA/HYEB).
         
         Parameters
         ----------
@@ -213,7 +265,9 @@ class ProteinVisualizer:
         remove_outliers : bool, default=False
             If True, outlier points are hidden; if False, they are shown with custom style.
         """
-        print("\nCreating grouped species boxplot for all protein pairs...")
+        if group_by not in {'pair', 'species'}:
+            raise ValueError("group_by must be 'pair' or 'species'")
+        print(f'\nCreating protein boxplots grouped by {group_by}...')
         df = self.query.get_protein_ratios(start_time, end_time)
         if df.empty:
             print("No data found in database for the given time window")
@@ -225,17 +279,22 @@ class ProteinVisualizer:
                       .tolist())
         species_order = ['Human', 'Yeast', 'Ecoli']
         group_width = 0.84
-        box_width = group_width / len(species_order)
+        group_count = len(species_order) if group_by == 'pair' else len(pair_order)
+        box_width = group_width / group_count
         positions = []
         box_data = []
         box_species = []
         pair_centers = []
 
-        for pair_idx, pair_id in enumerate(pair_order):
-            center = pair_idx + 1
+        group_order = pair_order if group_by == 'pair' else species_order
+        box_pair_labels = []
+        for group_idx, group in enumerate(group_order):
+            center = group_idx + 1
             pair_centers.append(center)
-            pair_data = df[df['pair_id'] == pair_id]
-            for species_idx, species in enumerate(species_order):
+            members = species_order if group_by == 'pair' else pair_order
+            for member_idx, member in enumerate(members):
+                pair_id, species = (group, member) if group_by == 'pair' else (member, group)
+                pair_data = df[df['pair_id'] == pair_id]
                 ratios = pd.to_numeric(
                     pair_data.loc[pair_data['species'] == species, 'ratio'], errors='coerce'
                 )
@@ -243,19 +302,26 @@ class ProteinVisualizer:
                 values = -np.log2(ratios[ratios > 0].replace([np.inf, -np.inf], np.nan).dropna())
                 if values.empty:
                     continue
-                position = center + (species_idx - 1) * box_width
+                position = center + (member_idx - (len(members) - 1) / 2) * box_width
                 positions.append(position)
                 box_data.append(values.to_numpy())
                 box_species.append(species)
+                box_pair_labels.append(f'HYE {pair_order.index(pair_id) + 1}')
 
         if not box_data:
             print("No valid positive protein ratios found for boxplots")
             return
 
-        fig_width = max(12, min(28, len(pair_order) * 0.8))
+        fig_width = max(12, min(28, len(pair_order) * (0.8 if group_by == 'pair' else 1.8)))
         fig, ax = plt.subplots(figsize=(fig_width, 7))
-        flier_props = dict(marker='o', markerfacecolor='gray', markersize=3,
-                           alpha=0.45, markeredgecolor='none')
+        self._style_plot_axes(ax)
+        for group_idx in range(len(group_order)):
+            if group_idx % 2 == 0:
+                ax.axvspan(group_idx + 0.52, group_idx + 1.48,
+                           color='#F4F7FC', linewidth=0, zorder=0)
+        ax.axhline(0, color='#B2BED0', linewidth=1, linestyle='--', zorder=1)
+        flier_props = dict(marker='o', markerfacecolor='#7D8BA1', markersize=2.5,
+                           alpha=0.25, markeredgecolor='none')
         boxplot = ax.boxplot(
             box_data,
             positions=positions,
@@ -267,32 +333,60 @@ class ProteinVisualizer:
 
         for patch, species in zip(boxplot['boxes'], box_species):
             patch.set_facecolor(self.species_colors[species])
-            patch.set_alpha(0.65)
+            patch.set_alpha(0.8)
+            patch.set_edgecolor(self.species_colors[species])
+            patch.set_linewidth(1.2)
         for median in boxplot['medians']:
-            median.set_color('black')
+            median.set_color('#17253D')
             median.set_linewidth(1.5)
 
-        ax.set_xticks(pair_centers)
-        ax.set_xticklabels([f'HYE {i}' for i in range(1, len(pair_order) + 1)], rotation=45, ha='right')
-        ax.set_xlabel('HYE Pair', fontsize=12)
+        if group_by == 'pair':
+            ax.set_xticks(pair_centers)
+            ax.set_xticklabels([f'HYE {i}' for i in range(1, len(pair_order) + 1)],
+                               rotation=0, ha='center')
+            ax.set_xlabel('')
+            title = 'Protein ratios by HYE pair'
+        else:
+            ax.set_xticks(positions)
+            ax.set_xticklabels(box_pair_labels, rotation=45, ha='right')
+            for center, species in zip(pair_centers, species_order):
+                ax.text(center, -0.18, 'E. coli' if species == 'Ecoli' else species,
+                        transform=ax.get_xaxis_transform(), ha='center', va='top',
+                        fontsize=11, fontweight='bold', color='#263750', clip_on=False)
+            title = 'Protein ratios by species'
         ax.set_ylabel('log2(HYEA/HYEB)', fontsize=12)
-        ax.set_title('Protein Ratio Distributions by HYE Pair and Species', fontsize=14, fontweight='bold')
-        ax.grid(True, alpha=0.3, axis='y')
+        ax.set_ylim(-5, 5)
+        ax.set_yticks(np.arange(-5, 6))
+        self._plot_heading(fig, title,
+                           'Protein log2(A / B) distributions · One box per pair and species')
+        for line in boxplot['whiskers'] + boxplot['caps']:
+            line.set_color('#7D8BA1')
+            line.set_linewidth(1.1)
         legend_handles = [
             plt.Line2D(
                 [0], [0], color=self.species_colors[species], linewidth=8,
-                alpha=0.65, label='E. coli' if species == 'Ecoli' else species
+                alpha=0.8, label='E. coli' if species == 'Ecoli' else species
             )
             for species in species_order
         ]
-        ax.legend(handles=legend_handles, title='Species')
-        fig.tight_layout()
-
-        save_path = os.path.join(self.output_dir, 'boxplot_all_pairs.png')
-        fig.savefig(save_path, dpi=150, bbox_inches='tight')
+        ax.legend(handles=legend_handles, loc='lower left', bbox_to_anchor=(0, 1.05),
+                  frameon=False, ncol=3, fontsize=10, borderaxespad=0,
+                  labelcolor='#65748B')
+        fig.subplots_adjust(left=0.09, right=0.97, top=0.76,
+                            bottom=0.23 if group_by == 'species' else 0.12)
+        filename = 'boxplot_all_pairs.png' if group_by == 'pair' else 'boxplot_by_species.png'
+        save_path = os.path.join(self.output_dir, filename)
+        fig.savefig(save_path, dpi=180, bbox_inches='tight', facecolor='white')
         plt.close(fig)
         print(f"✓ Created grouped boxplot for {len(pair_order)} pairs (outliers removed = {remove_outliers})")
         return save_path
+
+    def create_species_grouped_boxplots(self, start_time=None, end_time=None,
+                                       remove_outliers=False):
+        """Show one box per HYE pair within each of the three species groups."""
+        return self.create_all_pair_boxplots(
+            start_time, end_time, remove_outliers, group_by='species'
+        )
 
     def _create_single_boxplot(self, pair_id, pair_data, remove_outliers):
         """Create one boxplot for a specific protein pair."""
@@ -328,13 +422,15 @@ class ProteinVisualizer:
 
         # Median line styling
         for median in boxplot['medians']:
-            median.set_color('black')
+            median.set_color('#17253D')
             median.set_linewidth(2)
 
         # Labels and title
         ax.set_title(f'Protein Pair: {pair_id}', fontsize=14, fontweight='bold')
         ax.set_ylabel('log2(HYEA/HYEB)', fontsize=12)
         ax.set_xlabel('Species', fontsize=12)
+        ax.set_ylim(-5, 5)
+        ax.set_yticks(np.arange(-5, 6))
         ax.grid(True, alpha=0.3)
 
         # Sample size annotation

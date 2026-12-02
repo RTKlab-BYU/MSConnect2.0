@@ -11,7 +11,7 @@ class ParameterChecker:
         self.INPUT_DIR = input_dir
         self.OUTPUT_DIR = output_dir
         self.METADATA_PATH = os.path.join(input_dir, "HYE_Metadata.txt")
-        self.DB_PATH = os.environ.get("HYE_DB_PATH", os.path.join(output_dir, "protein_analysis.db"))
+        self.DB_PATH = os.environ.get("HYE_DB_PATH") or os.path.join(output_dir, "protein_analysis.db")
         self.TARGET_CONCENTRATIONS = target_concentrations
 
         self.SPECIES_MAPPING = {

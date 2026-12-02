@@ -17,6 +17,7 @@ from core.agents.discovery import resolve_api_base_url
 from core.agents.processor import prepare_job_execution
 from core.agents.upgrade import run_upgrade_hook
 from core.models import ProcessingNodeStatus
+from core.processing.diann import DIA_NN_MATRIX_FILENAME
 from core.processing.postprocess import run_postprocess
 
 
@@ -171,6 +172,14 @@ class Command(BaseCommand):
         control_state: str,
     ):
         execution.log_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_matrix_mtimes = {}
+        if (job.get("metadata") or {}).get("hye_matrix_output"):
+            # A retry shares its results directory with the previous attempt.
+            existing_matrix_mtimes = {
+                path.resolve(): path.stat().st_mtime_ns
+                for path in execution.results_dir.rglob("*")
+                if DIA_NN_MATRIX_FILENAME.search(path.name) and path.is_file() and not path.is_symlink()
+            }
         backend = str((job.get("metadata") or {}).get("execution_backend") or "local").strip().lower()
         command = execution.command
         temporary_spec = None
@@ -347,6 +356,8 @@ class Command(BaseCommand):
             artifact = Path(str(declared_artifact.get("path") or "")).resolve()
             if not artifact.exists():
                 raise CommandError(f"Expected processing artifact was not created: {artifact}")
+            if artifact in existing_matrix_mtimes and existing_matrix_mtimes[artifact] == artifact.stat().st_mtime_ns:
+                raise CommandError(f"Expected processing matrix was not regenerated: {artifact}")
             artifact_payload.append({**declared_artifact, "path": str(artifact)})
 
         known_artifact_paths = {str(Path(item["path"]).resolve()) for item in artifact_payload}
@@ -380,6 +391,9 @@ class Command(BaseCommand):
                 continue
             if str(resolved_path) in known_artifact_paths:
                 continue
+            file_stat = resolved_path.stat()
+            if existing_matrix_mtimes.get(resolved_path) == file_stat.st_mtime_ns:
+                continue
             checksum = hashlib.sha256()
             with resolved_path.open("rb") as output_file:
                 for chunk in iter(lambda: output_file.read(1024 * 1024), b""):
@@ -389,7 +403,7 @@ class Command(BaseCommand):
                     "artifact_type": "raw_output",
                     "path": str(resolved_path),
                     "format": resolved_path.suffix.lstrip(".") or "file",
-                    "size_bytes": resolved_path.stat().st_size,
+                    "size_bytes": file_stat.st_size,
                     "checksum_sha256": checksum.hexdigest(),
                     "metadata": {"role": "auto_collected_output"},
                 }
