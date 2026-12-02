@@ -82,6 +82,7 @@ export default function WorklistGeneratorPage() {
   const [selectedExperimentId, setSelectedExperimentId] = useState("");
   const [newExperimentName, setNewExperimentName] = useState("Acquisition series 1");
   const [worklistName, setWorklistName] = useState("Acquisition 1");
+  const [acquisitionOutputPath, setAcquisitionOutputPath] = useState("");
   const [worklistNameTouched, setWorklistNameTouched] = useState(false);
   const [configurationId, setConfigurationId] = useState("");
   const [description, setDescription] = useState("");
@@ -203,6 +204,7 @@ export default function WorklistGeneratorPage() {
       instrumentConfigurationId: Number(configurationId),
       generatorMetadata: {
         source: "worklist_generator",
+        acquisition_output_path: acquisitionOutputPath.trim(),
         description,
         conditions: groups,
         project_id: Number(selectedProjectId),
@@ -245,6 +247,7 @@ export default function WorklistGeneratorPage() {
     setWorklistNameTouched(false);
     setMetadataFile(null);
     setPlateFile(null);
+    setAcquisitionOutputPath("");
     setError("");
   }
 
@@ -256,6 +259,7 @@ export default function WorklistGeneratorPage() {
     setWorklistName(`${base} ${next}`);
     setDescription("");
     setGroupsText("");
+    setAcquisitionOutputPath("");
     setMetadataFile(null);
     setPlateFile(null);
     setStage(0);
@@ -310,6 +314,11 @@ export default function WorklistGeneratorPage() {
           <label className="grid min-w-0 gap-1 text-sm font-semibold">
             Worklist name
             <Input value={worklistName} onChange={(event) => { setWorklistNameTouched(true); setWorklistName(event.target.value); }} placeholder="e.g. Acquisition 2" />
+          </label>
+          <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2 xl:col-span-3">
+            LC-MS acquisition output folder
+            <Input required value={acquisitionOutputPath} onChange={(event) => setAcquisitionOutputPath(event.target.value)} placeholder="e.g. D:\\InstrumentData\\Project\\Acquisition 1" />
+            <span className="text-xs font-normal text-muted-foreground">Enter the folder the instrument software will write this worklist’s files to. The assigned watcher reads this path from the server.</span>
           </label>
           {isNewExperiment ? (
             <label className="grid min-w-0 gap-1 text-sm font-semibold">
@@ -436,7 +445,7 @@ export default function WorklistGeneratorPage() {
             ) : null}
             <div className="flex justify-between gap-2">
               <Button type="button" variant="secondary" onClick={() => setStage(1)}>Back</Button>
-              <Button type="button" onClick={() => generateMutation.mutate()} disabled={!plateFile || !contextReady || generateMutation.isPending || Boolean(savedResult)}>
+              <Button type="button" onClick={() => generateMutation.mutate()} disabled={!plateFile || !contextReady || !acquisitionOutputPath.trim() || generateMutation.isPending || Boolean(savedResult)}>
                 {generateMutation.isPending ? "Generating and saving…" : "Generate and save worklists"}
               </Button>
             </div>

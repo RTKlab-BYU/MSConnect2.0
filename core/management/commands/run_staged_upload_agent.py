@@ -75,10 +75,11 @@ class Command(BaseCommand):
         while True:
             try:
                 config = client.get_config()
-                if config.get("source_root_status") != "approved" or not config.get("source_root"):
-                    raise CommandError("The server has not approved an acquisition source root for this agent.")
-                root = Path(config["source_root"])
-                self._validate_root(root)
+                root = Path(config["source_root"]) if config.get("source_root") else None
+                if root is not None:
+                    self._validate_root(root)
+                if not root and not any(route.get("source_path") for route in config.get("routes", [])):
+                    raise CommandError("No acquisition output folders are configured on this watcher's active worklists.")
                 candidates = 0
                 uploads_completed = 0
                 latest_candidate = None
@@ -87,8 +88,16 @@ class Command(BaseCommand):
                 for route in config.get("routes", []):
                     if route.get("status") == "paused":
                         continue
-                    source_base = self._safe_join(root, route.get("source_prefix", ""))
-                    source_base.mkdir(parents=True, exist_ok=True)
+                    if route.get("source_path"):
+                        source_base = Path(route["source_path"])
+                    elif root is not None:
+                        source_base = self._safe_join(root, route.get("source_prefix", ""))
+                    else:
+                        self.stderr.write(self.style.ERROR(f"route {route.get('name', route.get('id'))} has no worklist output folder"))
+                        continue
+                    if not source_base.is_dir():
+                        self.stderr.write(self.style.ERROR(f"worklist acquisition folder is unavailable or unreadable: {source_base}"))
+                        continue
                     spool_base = self._safe_join(Path(settings.MSCONNECT_SPOOL_ROOT), route["spool_folder"])
                     spool_base.mkdir(parents=True, exist_ok=True)
                     expected_files = {

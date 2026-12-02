@@ -107,6 +107,10 @@ class AcquisitionWatcherRoutingTests(TestCase):
         return client
 
     def test_agent_config_is_scoped_and_includes_only_its_worklist_files(self):
+        self.agent_a.source_root = ""
+        self.agent_a.save(update_fields=["source_root"])
+        self.worklist_a.metadata = {"generator_metadata": {"acquisition_output_path": r"D:\InstrumentData\ProjectA"}}
+        self.worklist_a.save(update_fields=["metadata"])
         response_a = self._agent_client("token-ms01").get("/api/agents/config/")
         response_b = self._agent_client("token-ms02").get("/api/agents/config/")
 
@@ -120,6 +124,8 @@ class AcquisitionWatcherRoutingTests(TestCase):
             "file_role": "sample",
             "worklist_entry_id": self.worklist_a.entries.get().id,
         }])
+        self.assertEqual(response_a.data["source_root"], "")
+        self.assertEqual(response_a.data["routes"][0]["source_path"], r"D:\InstrumentData\ProjectA")
         self.assertEqual(response_a.data["allowed_acquisition_extensions"], [".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d"])
 
     def test_watcher_upload_must_belong_to_its_route_and_worklist(self):

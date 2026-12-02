@@ -23,7 +23,6 @@ export default function AgentProvisioningPage() {
   const [apiUrl, setApiUrl] = useState(`${window.location.origin}/api`);
   const [engine, setEngine] = useState("diann");
   const [instrumentId, setInstrumentId] = useState("");
-  const [sourceRoot, setSourceRoot] = useState("C:\\MSData\\VendorOutput");
   const [rawRoot, setRawRoot] = useState("/mnt/msconnect/raw");
   const [resultsRoot, setResultsRoot] = useState("/mnt/msconnect/results");
   const [sharedRoot, setSharedRoot] = useState("/mnt/msconnect/shared");
@@ -35,7 +34,7 @@ export default function AgentProvisioningPage() {
   const instruments = (instrumentsQuery.data?.results ?? []).filter((item) => item.active && ["ms", "lcms"].includes(item.instrument_type));
   const createMutation = useMutation({
     mutationFn: () => createProvisionedAgent(role === "watcher"
-      ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), source_root: sourceRoot.trim(), spool_root: "C:\\MSConnect2\\spool" }
+      ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), spool_root: "C:\\MSConnect2\\spool" }
       : { role, name: name.trim(), api_url: apiUrl.trim(), engine, raw_root: rawRoot.trim(), results_root: resultsRoot.trim(), shared_root: sharedRoot.trim() }),
     onSuccess: (value) => { setCreated(value); void agentsQuery.refetch(); },
   });
@@ -81,7 +80,7 @@ export default function AgentProvisioningPage() {
           <label className="grid gap-1 text-sm font-medium md:col-span-2">MSConnect server API address<Input value={apiUrl} onChange={(event) => setApiUrl(event.target.value)} placeholder="https://msconnect.example.org/api" autoComplete="url" /><span className="text-xs font-normal text-muted-foreground">Defaults to this page’s address. Override it when the node needs a different reachable address, such as http://10.55.69.67:8083/api.</span></label>
           {role === "watcher" ? <>
             <label className="grid gap-1 text-sm font-medium">Assigned MS instrument<select className="h-10 rounded-md border border-input bg-background px-3" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value="">Select an instrument</option>{instruments.map((item) => <option key={item.id} value={item.id}>{item.nickname} · {item.manufacturer} {item.model}</option>)}</select></label>
-            <label className="grid gap-1 text-sm font-medium">Acquisition folder on that computer<Input value={sourceRoot} onChange={(event) => setSourceRoot(event.target.value)} placeholder="C:\\MSData\\VendorOutput" /></label>
+            <p className="text-sm text-muted-foreground">Acquisition folders are configured per completed worklist. The watcher receives each folder from the server.</p>
           </> : <>
             <p className="text-sm text-muted-foreground md:col-span-2">The setup block runs in Ubuntu on WSL2. Install WSL2 and Docker Desktop with Ubuntu integration first, and mount the server’s raw, results, and shared-reference folders in WSL. The block creates the expected directories, then checks that they are backed by mounted shares.</p>
             <label className="grid gap-1 text-sm font-medium">Processor engine<select className="h-10 rounded-md border border-input bg-background px-3" value={engine} onChange={(event) => setEngine(event.target.value)}><option value="diann">DIA-NN 2.7.0 through Nextflow</option></select></label>
@@ -92,7 +91,7 @@ export default function AgentProvisioningPage() {
           </>}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button disabled={!name.trim() || (role === "watcher" && (!instrumentId || !sourceRoot.trim())) || createMutation.isPending} onClick={() => createMutation.mutate()}><KeyRound className="h-4 w-4" />{createMutation.isPending ? "Creating…" : "Create node and key"}</Button>
+          <Button disabled={!name.trim() || (role === "watcher" && !instrumentId) || createMutation.isPending} onClick={() => createMutation.mutate()}><KeyRound className="h-4 w-4" />{createMutation.isPending ? "Creating…" : "Create node and key"}</Button>
           <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>Cancel</Button>
           <span className="text-xs text-muted-foreground">The new key is shown once. Copy it into the target computer’s local environment.</span>
         </div>
