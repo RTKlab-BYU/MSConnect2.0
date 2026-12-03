@@ -12,6 +12,21 @@ from core.permissions import active_lab_ids, is_admin
 from .models import FindingsWorkspace
 from .services import default_workspace_root, index_workspace_outputs, prepare_project_workspace
 
+FINDINGS_WORKFLOW_COMMANDS = [
+    "/plugin marketplace add mriffle/findings-ai-collab-workflow",
+    "/plugin install findings-workflow@findings-workflow",
+    "/findings-workflow:init",
+    "/findings-workflow:setup-env",
+    "/findings-workflow:stage0-science",
+    "/findings-workflow:stage1-metadata",
+    "/findings-workflow:stage2-data",
+    "/findings-workflow:stage3-loaders",
+    "/findings-workflow:stage4-explore",
+    "/findings-workflow:stage5-validate <finding-id>",
+    "/findings-workflow:stage6-report research",
+    "/findings-workflow:status",
+]
+
 
 class FindingsWorkspaceSerializer(serializers.ModelSerializer):
     project_code = serializers.CharField(source="project.code", read_only=True)
@@ -50,14 +65,7 @@ class FindingsWorkspaceSerializer(serializers.ModelSerializer):
         return str(Path(obj.workspace_path) / "README.md")
 
     def get_claude_commands(self, obj):
-        return [
-            "/plugin marketplace add mriffle/findings-ai-collab-workflow",
-            "/plugin install findings-workflow@findings-workflow",
-            "/findings-workflow:init",
-            "/findings-workflow:setup-env",
-            "/findings-workflow:stage0-science",
-            "/findings-workflow:status",
-        ]
+        return FINDINGS_WORKFLOW_COMMANDS
 
 
 class PrepareWorkspaceSerializer(serializers.Serializer):
@@ -77,11 +85,7 @@ class FindingsWorkspaceView(APIView):
                 {
                     "workspace": None,
                     "default_root_path": str(default_workspace_root()),
-                    "claude_commands": [
-                        "/plugin marketplace add mriffle/findings-ai-collab-workflow",
-                        "/plugin install findings-workflow@findings-workflow",
-                        "/findings-workflow:init",
-                    ],
+                    "claude_commands": FINDINGS_WORKFLOW_COMMANDS,
                 }
             )
         return Response({"workspace": FindingsWorkspaceSerializer(workspace).data, "default_root_path": str(default_workspace_root())})

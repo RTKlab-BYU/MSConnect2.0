@@ -27,3 +27,8 @@ ui/static/app/
 # Local session notes (do not commit)
 DAILY_WORKLOG.md
 .codex/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/ai-findings/
+!/.agents/skills/ai-findings/**

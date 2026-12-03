@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Bot, Plus, Send } from "lucide-react";
+import { Bot, Copy, Plus, Send } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import {
   sendProjectAssistantMessage,
 } from "@/lib/api/queries";
 import { queryClient } from "@/lib/api/query-client";
+import { FINDINGS_WORKFLOW_COMMANDS } from "@/features/projects/findings-workflow-commands";
 
 export function ProjectAssistantPanel({ projectId }: { projectId: number }) {
   const [threadId, setThreadId] = useState<number | null>(null);
@@ -60,7 +61,7 @@ export function ProjectAssistantPanel({ projectId }: { projectId: number }) {
           <div className="rounded-xl bg-primary/10 p-2 text-primary"><Bot className="h-5 w-5" /></div>
           <div>
             <CardTitle>Project assistant</CardTitle>
-            <CardDescription>Private to your account. It can explain the visible project record and existing outputs; it cannot change records or launch work.</CardDescription>
+            <CardDescription>Private to your account. It can explain the project snapshot, but cannot change records, edit files, run statistics, or execute Findings Workflow commands.</CardDescription>
           </div>
         </div>
       </CardHeader>
@@ -103,6 +104,14 @@ export function ProjectAssistantPanel({ projectId }: { projectId: number }) {
             {!threadId ? <div className="grid h-full place-items-center text-center text-sm text-muted-foreground">Start a conversation to ask about this project’s worklist, runs, QC, processing, or results.</div> : null}
             {threadQuery.isFetching ? <div className="text-xs text-muted-foreground">Updating conversation…</div> : null}
           </div>
+          <details className="rounded-lg border bg-card px-3 py-2">
+            <summary className="cursor-pointer text-sm font-semibold">Findings Workflow commands · run in Claude Code</summary>
+            <div className="mt-2 grid gap-2">
+              <p className="text-xs text-muted-foreground">Open Claude Code in the prepared Findings workspace and run commands one at a time. This OpenAI chat can explain the workflow, but it cannot execute the plugin.</p>
+              <pre className="max-h-48 overflow-auto rounded-md bg-muted p-3 text-xs"><code>{FINDINGS_WORKFLOW_COMMANDS.join("\n")}</code></pre>
+              <div><Button type="button" size="sm" variant="secondary" onClick={() => void navigator.clipboard?.writeText(FINDINGS_WORKFLOW_COMMANDS.join("\n"))}><Copy className="h-3.5 w-3.5" />Copy commands</Button></div>
+            </div>
+          </details>
           <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); if (draft.trim()) sendMutation.mutate(); }}>
             <Textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask a question about this project…" maxLength={12000} disabled={!threadId || sendMutation.isPending} className="min-h-24 resize-y" />
             <div className="flex items-center justify-between gap-3">
