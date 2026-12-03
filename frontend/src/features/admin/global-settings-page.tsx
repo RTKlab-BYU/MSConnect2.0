@@ -132,7 +132,10 @@ export default function AdminGlobalSettingsPage() {
       <Card>
         <CardHeader><CardTitle>Instance defaults</CardTitle><CardDescription>Applied across project preflight and site-level processing configuration.</CardDescription></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
-          <Field label="DIA-NN threads"><Input name="global_diann_threads" inputMode="numeric" value={threads} onChange={(event) => setThreads(event.target.value)} placeholder="1" /></Field>
+          <Field label="DIA-NN threads">
+            <Input name="global_diann_threads" inputMode="numeric" value={threads} onChange={(event) => setThreads(event.target.value)} placeholder="1" />
+            <span className="text-xs font-normal text-muted-foreground">Site-wide default for newly configured pipelines. Existing job snapshots keep their saved thread count.</span>
+          </Field>
           <Field label="DIA-NN temporary directory"><Input name="global_diann_temp" value={tempPath} onChange={(event) => setTempPath(event.target.value)} placeholder="/scratch/diann" /></Field>
           <Field label="Default PRTC Skyline pipeline"><PipelineSelect name="default_prtc_pipeline" value={prtcPipeline} onChange={setPrtcPipeline} pipelines={pipelines} /></Field>
           <Field label="Default targeted Skyline pipeline"><PipelineSelect name="default_targeted_pipeline" value={targetedPipeline} onChange={setTargetedPipeline} pipelines={pipelines} /></Field>

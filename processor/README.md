@@ -36,36 +36,44 @@ log, and workflow manifest as job artifacts.
 ## Setup
 
 1. Provision a DIA-NN processor and per-node token in **Admin → Agent setup**.
-2. Install WSL2, Python, Java, Nextflow, and the MSConnect Python requirements.
-   Mount the server raw, results, and shared-reference shares at stable WSL
-   paths. Keep SMB credentials in a protected WSL credentials file, not in the
-   processor env file.
-3. The generated Admin setup clones the repository to `C:\MSConnect2` and
-   writes a private WSL env file under `~/.config/msconnect/`. It sets the API
-   URL, per-node token/name, Python path, local workflow path, shared catalog,
-   and actual mount paths. Keep the SMB password in the root-only CIFS
-   credentials file, not the processor env file.
-4. Add approved Windows executable entries to the shared `versions.json`. Use
-   the WSL path to each executable and set `conda_env` to `null`. Configure a
-   DIA-NN Nextflow pipeline with that catalog, the `local` profile, and the
-   selected version. The catalog remains the execution allowlist.
-5. Check then start the node from PowerShell:
+2. Run the generated setup block from **Ubuntu/WSL**. It checks API and SMB
+   reachability, mounts the shares, prepares the pinned Nextflow/Python
+   runtime, clones or updates `C:\MSConnect2`, and creates the private WSL env
+   file at `~/.config/msconnect/diann-worker.env`. The Samba shares use the
+   hyphenated names `msconnect-raw`, `msconnect-results`, and `msconnect-shared`.
+   Keep SMB credentials in `/etc/samba/msconnect-credentials` as a root-owned
+   mode `0600` file; they do not belong in the worker env file.
+3. The generated env file sets the API URL, per-node token/name, WSL Python,
+   workflow path, shared catalog, and mount paths. Set
+   `MSCONNECT_DIANN_SEARCH_ROOTS=C:\DIA-NN` if DIA-NN is installed under that
+   directory, then run `discover` and `check` from the repo root.
+4. Add approved Windows executable entries to the shared
+   `/mnt/msconnect/shared/nextflow/diann/versions.json`. Use the WSL path to
+   each executable and set `conda_env` to `null`. The catalog remains the
+   execution allowlist. Verify the selected version is listed in the node
+   inventory and catalog before queuing a job.
+5. Test in two stages: first run DIA-NN locally on maxquant with one known raw
+   file and compatible local reference, then submit one MSConnect job to
+   validate API, Samba input/output, and result import. See
+   [native WSL2 setup lessons](../docs/native-wsl2-processor-setup-lessons.md).
+6. Check then start the node from Windows PowerShell, using your real WSL
+   env-file path:
 
    ```powershell
-   .\processor\run.ps1 -ProjectDir C:\MSConnect -EnvFile C:\MSConnect\.env -WslProjectDir /mnt/c/MSConnect -Distro Ubuntu -Action check
-   .\processor\run.ps1 -ProjectDir C:\MSConnect -EnvFile C:\MSConnect\.env -WslProjectDir /mnt/c/MSConnect -Distro Ubuntu -Action run
+   .\processor\run.ps1 -ProjectDir C:\MSConnect2 -EnvFile '\\wsl.localhost\Ubuntu\home\rtklab\.config\msconnect\diann-worker.env' -WslProjectDir /mnt/c/MSConnect2 -Distro Ubuntu -Action check
+   .\processor\run.ps1 -ProjectDir C:\MSConnect2 -EnvFile '\\wsl.localhost\Ubuntu\home\rtklab\.config\msconnect\diann-worker.env' -WslProjectDir /mnt/c/MSConnect2 -Distro Ubuntu -Action run
    ```
 
    Force an inventory refresh and report it to the server at any time with:
 
    ```powershell
-   .\processor\run.ps1 -ProjectDir C:\MSConnect -EnvFile C:\MSConnect\.env -WslProjectDir /mnt/c/MSConnect -Distro Ubuntu -Action discover
+   .\processor\run.ps1 -ProjectDir C:\MSConnect2 -EnvFile '\\wsl.localhost\Ubuntu\home\rtklab\.config\msconnect\diann-worker.env' -WslProjectDir /mnt/c/MSConnect2 -Distro Ubuntu -Action discover
    ```
 
    Register it to start at Windows logon with:
 
    ```powershell
-   .\processor\install.ps1 -ProjectDir C:\MSConnect -EnvFile C:\MSConnect\.env -WslProjectDir /mnt/c/MSConnect -Distro Ubuntu
+   .\processor\install.ps1 -ProjectDir C:\MSConnect2 -EnvFile '\\wsl.localhost\Ubuntu\home\rtklab\.config\msconnect\diann-worker.env' -WslProjectDir /mnt/c/MSConnect2 -Distro Ubuntu
    ```
 
 Check **Nodes & compute** for `diann_available_versions` and the per-version

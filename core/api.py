@@ -2681,42 +2681,101 @@ command -v sudo >/dev/null && command -v apt-get >/dev/null || { echo "Run this 
 sudo apt-get update
 sudo apt-get install -y cifs-utils python3 python3-venv python3-pip openjdk-17-jre-headless git curl util-linux
 
-# Save SMB credentials outside the env file and restrict them to root.
+# Keep SMB credentials in a root-only file. Reuse the file on reruns unless
+# the operator explicitly chooses to replace it.
+credentials_file=/etc/samba/msconnect-credentials
 sudo install -d -o root -g root -m 700 /etc/samba
-read -r -p "SMB username: " smb_user
-read -r -s -p "SMB password: " smb_password; printf '\\n'
-read -r -p "SMB domain/workgroup (leave blank if unused): " smb_domain
-credentials_tmp="$(mktemp)"; chmod 600 "$credentials_tmp"
-{ printf 'username=%s\\n' "$smb_user"; printf 'password=%s\\n' "$smb_password"; [[ -z "$smb_domain" ]] || printf 'domain=%s\\n' "$smb_domain"; } > "$credentials_tmp"
-sudo install -o root -g root -m 600 "$credentials_tmp" /etc/samba/msconnect-credentials
-rm -f "$credentials_tmp"; unset smb_password
+reuse_credentials=n
+if sudo test -f "$credentials_file"; then
+  read -r -p "Reuse saved SMB credentials? [Y/n]: " reuse_answer
+  [[ "${reuse_answer,,}" == "n" || "${reuse_answer,,}" == "no" ]] && reuse_credentials=n || reuse_credentials=y
+fi
+if [[ "$reuse_credentials" == n ]]; then
+  read -r -p "SMB username: " smb_user
+  read -r -s -p "SMB password: " smb_password; printf '\\n'
+  read -r -p "SMB domain/workgroup (leave blank if unused): " smb_domain
+  [[ -n "$smb_user" ]] || { echo "SMB username cannot be empty." >&2; exit 1; }
+  credentials_tmp="$(mktemp)"; chmod 600 "$credentials_tmp"
+  { printf 'username=%s\\n' "$smb_user"; printf 'password=%s\\n' "$smb_password"; [[ -z "$smb_domain" ]] || printf 'domain=%s\\n' "$smb_domain"; } > "$credentials_tmp"
+  sudo install -o root -g root -m 600 "$credentials_tmp" "$credentials_file"
+  rm -f "$credentials_tmp"; unset smb_password
+else
+  echo "Reusing the existing root-only SMB credential file."
+fi
+sudo chown root:root "$credentials_file"
+sudo chmod 600 "$credentials_file"
+
+api_url=@@API_URL_SHELL@@
+api_origin="${api_url%/}"
+api_origin="${api_origin%/api}"
+curl -fsS --max-time 8 "$api_origin/healthz/" >/dev/null || { echo "MSConnect API is unreachable at $api_origin/healthz/." >&2; exit 1; }
+echo "MSConnect API reachable: $api_origin"
 
 mount_specs=(
 @@MOUNTS@@
 )
 for item in "${mount_specs[@]}"; do
   IFS='|' read -r unc mountpoint access <<< "$item"
-  sudo mkdir -p -- "$mountpoint"
-  fstab_path="$mountpoint"
-  if [[ "$access" == rw ]]; then perms="dir_mode=0770,file_mode=0660,rw"; else perms="dir_mode=0750,file_mode=0640,ro"; fi
-  options="credentials=/etc/samba/msconnect-credentials,uid=$(id -u),gid=$(id -g),vers=3.1.1,iocharset=utf8,$perms,_netdev,nofail"
-  if ! grep -Fq -- "$unc $fstab_path cifs " /etc/fstab; then
-    printf '%s\\n' "$unc $fstab_path cifs $options 0 0" | sudo tee -a /etc/fstab >/dev/null
+  source_host="${unc#//}"
+  source_host="${source_host%%/*}"
+  if ! python3 - "$source_host" <<'PY'
+import socket, sys
+with socket.create_connection((sys.argv[1], 445), timeout=5):
+    pass
+PY
+  then
+    echo "SMB TCP 445 is unreachable at $source_host. Check the server firewall and share access rules." >&2
+    exit 1
   fi
-  sudo mount "$mountpoint"
+  mounted_source="$(findmnt -n -o SOURCE -T "$mountpoint" 2>/dev/null || true)"
+  mounted_type="$(findmnt -n -o FSTYPE -T "$mountpoint" 2>/dev/null || true)"
+  if [[ "$mounted_type" == cifs && "$mounted_source" != "$unc" ]]; then
+    echo "Replacing stale SMB mount $mounted_source at $mountpoint with $unc."
+    sudo umount -- "$mountpoint"
+  fi
+  if [[ "$mounted_type" != cifs ]]; then
+    if [[ -e "$mountpoint" && ! -d "$mountpoint" ]]; then
+      echo "Mount path exists but is not a directory: $mountpoint" >&2
+      exit 1
+    fi
+    sudo mkdir -p -- "$mountpoint"
+  fi
+  if [[ "$access" == rw ]]; then perms="dir_mode=0770,file_mode=0660,rw"; else perms="dir_mode=0750,file_mode=0640,ro"; fi
+  options="credentials=$credentials_file,uid=$(id -u),gid=$(id -g),vers=3.1.1,iocharset=utf8,$perms,_netdev,nofail"
+  fstab_tmp="$(mktemp)"
+  awk -v target="$mountpoint" '/^[[:space:]]*#/ || NF < 2 || $2 != target { print }' /etc/fstab > "$fstab_tmp"
+  printf '%s\\n' "$unc $mountpoint cifs $options 0 0" >> "$fstab_tmp"
+  sudo install -o root -g root -m 644 "$fstab_tmp" /etc/fstab
+  rm -f "$fstab_tmp"
+  mounted_source="$(findmnt -n -o SOURCE -T "$mountpoint" 2>/dev/null || true)"
+  mounted_type="$(findmnt -n -o FSTYPE -T "$mountpoint" 2>/dev/null || true)"
+  if [[ "$mounted_type" != cifs || "$mounted_source" != "$unc" ]]; then
+    sudo mount "$mountpoint"
+  fi
   fs_type="$(findmnt -n -o FSTYPE -T "$mountpoint" 2>/dev/null || true)"
-  [[ "$fs_type" == cifs ]] || { echo "SMB mount failed at $mountpoint. Check the host/share, credentials, TCP 445 access, and /etc/fstab." >&2; exit 1; }
+  mounted_source="$(findmnt -n -o SOURCE -T "$mountpoint" 2>/dev/null || true)"
+  [[ "$fs_type" == cifs && "$mounted_source" == "$unc" ]] || { echo "SMB mount failed at $mountpoint from $unc. Check the share name, credentials, TCP 445 access, and /etc/fstab." >&2; exit 1; }
 done
+if [[ -S /run/systemd/private ]]; then sudo systemctl daemon-reload; fi
 [[ -r @@RAW_ROOT@@ ]] || { echo "Raw share is not readable." >&2; exit 1; }
 [[ -w @@RESULTS_ROOT@@ ]] || { echo "Results share is not writable for this SMB account." >&2; exit 1; }
 [[ -r @@SHARED_ROOT@@ ]] || { echo "Shared references share is not readable." >&2; exit 1; }
 
-# Install Java-compatible Nextflow and the MSConnect agent in WSL.
-nextflow_tmp="$(mktemp -d)"; trap 'rm -rf "$nextflow_tmp"' EXIT
-curl -fsSL https://get.nextflow.io -o "$nextflow_tmp/install-nextflow"
-(cd "$nextflow_tmp" && bash install-nextflow)
-mkdir -p "$HOME/.local/bin"; install -m 755 "$nextflow_tmp/nextflow" "$HOME/.local/bin/nextflow"
+# Use the site-tested Nextflow release. Reuse it when already installed; only
+# download the pinned release if the current command is missing or mismatched.
+nextflow_version=26.10.6
+mkdir -p "$HOME/.local/bin"
 export PATH="$HOME/.local/bin:$PATH"
+if ! nextflow -version 2>&1 | grep -Fq "version $nextflow_version"; then
+  nextflow_tmp="$(mktemp -d)"
+  curl -fsSL https://get.nextflow.io -o "$nextflow_tmp/install-nextflow"
+  (cd "$nextflow_tmp" && NXF_VER="$nextflow_version" bash install-nextflow)
+  [[ -x "$nextflow_tmp/nextflow" ]] || { echo "Pinned Nextflow installer did not produce its executable." >&2; exit 1; }
+  install -m 755 "$nextflow_tmp/nextflow" "$HOME/.local/bin/nextflow"
+  rm -rf "$nextflow_tmp"
+fi
+nextflow -version 2>&1 | grep -F "version $nextflow_version" >/dev/null || { echo "Nextflow $nextflow_version is required." >&2; exit 1; }
+export NXF_VER="$nextflow_version"
 repo_dir=/mnt/c/MSConnect2
 if [[ ! -d "$repo_dir/.git" ]]; then
   if [[ -e "$repo_dir" ]]; then echo "$repo_dir exists but is not a Git checkout." >&2; exit 1; fi
@@ -2727,6 +2786,7 @@ fi
 python3 -m venv "$HOME/.venvs/msconnect"
 "$HOME/.venvs/msconnect/bin/python" -m pip install --upgrade pip
 "$HOME/.venvs/msconnect/bin/python" -m pip install -r "$repo_dir/requirements.txt"
+cd "$repo_dir"
 
 env_file="$HOME/.config/msconnect/diann-worker.env"
 install -d -m 700 "$(dirname "$env_file")" "$HOME/.cache/nextflow/work"
@@ -2746,11 +2806,12 @@ RESULTS_ROOT=@@RESULTS_ROOT@@
 PROCESSOR_SHARED_STORAGE_ROOT=@@SHARED_ROOT@@
 MSCONNECT_DIANN_NEXTFLOW_WORKFLOW=/mnt/c/MSConnect2/nextflow/diann/main.nf
 MSCONNECT_DIANN_VERSION_CATALOG=@@SHARED_ROOT@@/nextflow/diann/versions.json
-MSCONNECT_DIANN_SEARCH_ROOTS=
+MSCONNECT_DIANN_SEARCH_ROOTS=C:\\DIA-NN
 MSCONNECT_ENV
 printf 'MSCONNECT_AGENT_TOKEN=%s\\n' "$processor_token" >> "$env_file"; unset processor_token
 printf 'MSCONNECT_PYTHON=%s\\n' "$HOME/.venvs/msconnect/bin/python" >> "$env_file"
 printf 'NXF_WORK_DIR=%s\\n' "$HOME/.cache/nextflow/work" >> "$env_file"
+printf 'NXF_VER=%s\\n' "$nextflow_version" >> "$env_file"
 chmod 600 "$env_file"
 export PATH="$HOME/.local/bin:$PATH"
 inventory_json="$("$HOME/.venvs/msconnect/bin/python" -c '
@@ -2758,12 +2819,19 @@ import json
 from core.agents.diann_inventory import discover_windows_diann_installations
 print(json.dumps(discover_windows_diann_installations(force=True)))
 ')"
-if [[ "$inventory_json" == "[]" ]]; then
-  echo "No Windows DiaNN CLI was found. Downloading and installing the verified 2.7.0 Academia MSI."
+if ! "$HOME/.venvs/msconnect/bin/python" -c 'import json,sys; rows=json.loads(sys.argv[1]); sys.exit(0 if any(row.get("version") == "2.7.0" for row in rows) else 1)' "$inventory_json"; then
+  echo "Windows DiaNN 2.7.0 was not found. Downloading and installing the verified 2.7.0 Academia MSI."
   windows_installer="$(wslpath -w "$repo_dir/ops/install-windows-diann.ps1")"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$windows_installer" -Version 2.7.0
+  inventory_json="$("$HOME/.venvs/msconnect/bin/python" -c '
+import json
+from core.agents.diann_inventory import discover_windows_diann_installations
+print(json.dumps(discover_windows_diann_installations(force=True)))
+')"
 fi
+"$HOME/.venvs/msconnect/bin/python" -c 'import json,sys; rows=json.loads(sys.argv[1]); sys.exit(0 if any(row.get("version") == "2.7.0" for row in rows) else 1)' "$inventory_json" || { echo "DiaNN 2.7.0 is still not discoverable after installation." >&2; exit 1; }
 "$HOME/.venvs/msconnect/bin/python" "$repo_dir/ops/msconnect_diann_processor.py" discover --env-file "$env_file" --project-dir "$repo_dir"
+"$HOME/.venvs/msconnect/bin/python" "$repo_dir/ops/msconnect_diann_processor.py" check --env-file "$env_file" --project-dir "$repo_dir"
 echo "Inventory reported. Add approved Windows executable paths to the shared versions.json before enabling jobs."
 echo "SMB setup: @@SERVER@@ shares [@@RAW_SHARE@@], [@@RESULTS_SHARE@@], [@@SHARED_SHARE@@]; raw/shared are read-only and results is writable."
 echo "The credential file is /etc/samba/msconnect-credentials (root:root, mode 600); mount lines are in /etc/fstab."
@@ -2779,6 +2847,7 @@ echo "  .\\processor\\run.ps1 -ProjectDir C:\\MSConnect2 -EnvFile $windows_env_f
         "@@RESULTS_ROOT@@": shlex.quote(roots["results"]),
         "@@SHARED_ROOT@@": shlex.quote(roots["shared"]),
         "@@REPO@@": shlex.quote(repo),
+        "@@API_URL_SHELL@@": shlex.quote(api_url),
         "@@API_URL@@": api_url,
         "@@NAME@@": name,
         "@@ENGINE@@": engine,

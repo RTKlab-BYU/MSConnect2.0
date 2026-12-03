@@ -15,11 +15,16 @@ $actionArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$runner`" -ProjectDir 
 $action = New-ScheduledTaskAction -Execute "PowerShell.exe" -Argument "-WindowStyle Hidden $actionArgs" -WorkingDirectory $ProjectDir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $restart = New-ScheduledTaskSettingsSet -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $restart -Principal $principal -Force | Out-Null
-Start-ScheduledTask -TaskName $TaskName
+try {
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $restart -Principal $principal -Force -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Out-Null
+} catch {
+    throw "Could not register or start scheduled task '$TaskName': $($_.Exception.Message)"
+}
 
 Write-Host "Installed and started: $TaskName"
 Write-Host "WSL distribution: $Distro"

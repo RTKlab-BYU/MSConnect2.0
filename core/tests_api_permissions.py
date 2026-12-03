@@ -186,9 +186,9 @@ class ApiPermissionTests(TestCase):
                 "engine": "diann",
                 "runtime": "host",
                 "samba_server": "msconnect.tailnet.test",
-                "raw_share": "raw_data",
-                "results_share": "analysis_results",
-                "shared_share": "shared_refs",
+                "raw_share": "msconnect-raw",
+                "results_share": "msconnect-results",
+                "shared_share": "msconnect-shared",
                 "raw_root": "/mnt/msconnect/raw",
                 "results_root": "/mnt/msconnect/results",
                 "shared_root": "/mnt/msconnect/shared",
@@ -205,12 +205,19 @@ class ApiPermissionTests(TestCase):
         self.assertIn("cifs-utils", setup_script)
         self.assertIn("/etc/samba/msconnect-credentials", setup_script)
         self.assertIn("mode 600", setup_script)
-        self.assertIn("//msconnect.tailnet.test/raw_data", setup_script)
+        self.assertIn("//msconnect.tailnet.test/msconnect-raw", setup_script)
         self.assertIn("file_mode=0640,ro", setup_script)
-        self.assertIn("//msconnect.tailnet.test/analysis_results", setup_script)
+        self.assertIn("//msconnect.tailnet.test/msconnect-results", setup_script)
         self.assertIn("file_mode=0660,rw", setup_script)
         self.assertIn("discover --env-file", setup_script)
         self.assertIn("install-windows-diann.ps1", setup_script)
+        self.assertIn("Reuse saved SMB credentials?", setup_script)
+        self.assertIn("26.10.6", setup_script)
+        self.assertIn("/healthz/", setup_script)
+        self.assertIn('msconnect_diann_processor.py" check', setup_script)
+        self.assertIn('row.get("version") == "2.7.0"', setup_script)
+        self.assertIn('cd "$repo_dir"', setup_script)
+        self.assertIn(r"MSCONNECT_DIANN_SEARCH_ROOTS=C:\DIA-NN", setup_script)
         self.assertIn(
             "MSCONNECT_DIANN_NEXTFLOW_WORKFLOW=/mnt/c/MSConnect2/nextflow/diann/main.nf",
             setup_script,
@@ -223,7 +230,7 @@ class ApiPermissionTests(TestCase):
 
         node = ProcessingNode.objects.get(name="diann-native-test")
         self.assertEqual(node.settings["runtime"], "host")
-        self.assertEqual(node.settings["samba_mounts"]["results"], "analysis_results")
+        self.assertEqual(node.settings["samba_mounts"]["results"], "msconnect-results")
 
     def test_watcher_key_activates_only_for_its_assigned_instrument(self):
         admin_client = APIClient()

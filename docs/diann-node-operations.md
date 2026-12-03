@@ -8,22 +8,19 @@ command processor and the separate `processor-diann` profile service.
 
 ## Choose a node runtime
 
-For a Windows processor computer, use **WSL2 with Docker Desktop's WSL
-integration**. WSL2 supplies the Linux environment and mounted file shares;
-Docker runs the same pinned Linux image used on the server. This keeps DIA-NN,
-.NET, Java, Nextflow, the helper, and their versions together in one image.
+For the maxquant Windows processor, use the repository's **native WSL2**
+worker. WSL runs Python, Java, and Nextflow; the workflow invokes the installed
+Windows DIA-NN executable. This avoids requiring Docker Desktop on that
+computer. The separate Compose processor remains available for deployments
+that operate the pinned Linux worker image.
 
-Running DIA-NN directly inside WSL2 without Docker is technically possible, but
-it requires installing and pinning DIA-NN, .NET 8, Java, Nextflow, the Python
-helper, and the workflow catalog on each computer. The repository's older native
-WSL scripts describe the earlier 2.2.0 arrangement. The container path is the
-validated 2.7.0 setup for new nodes.
-
-Each worker container must see the API's logical paths at `/data/raw`,
-`/data/results`, and `/data/shared`. On a remote WSL2 worker, mount the server
-shares in WSL (for example under `/mnt/msconnect`) and bind those host paths to
-the same container paths. Raw and shared-reference mounts are read-only; results
-are writable. Use Tailscale DNS or the server's Tailscale IP for the API URL.
+Mount the Samba shares in WSL at `/mnt/msconnect/raw`,
+`/mnt/msconnect/results`, and `/mnt/msconnect/shared`. The configured shares
+are `msconnect-raw`, `msconnect-results`, and `msconnect-shared`; raw and
+shared are read-only and results is writable. On the current Ethernet network,
+the API is `http://10.55.69.67:8083/api` and Samba is TCP 445 on `10.55.69.67`.
+Do not use the old Tailscale address. Confirm TCP 445 from the Windows client
+and TCP 8083 before mounting/starting the worker.
 
 ## Pull and update a live server
 
@@ -141,57 +138,50 @@ an extra activation step. On an existing deployment where `processor-1` is alrea
 either continue using its configured service token and existing name or create
 a new identity and retire `processor-1` after the new node reports healthy.
 
-## Add a remote Windows/WSL2 node
+## Add a Windows/WSL2 node
 
-1. Install WSL2 with Ubuntu and Docker Desktop. Enable Docker Desktop's WSL
-   integration for that Ubuntu distribution, then open Ubuntu from Windows and
-   confirm Docker is available there:
+1. Install WSL2 with Ubuntu and open the Ubuntu terminal. Install the native
+   prerequisites using the generated setup block; Docker Desktop is not
+   required for this node:
 
    ```sh
-   docker version
-   docker compose version
+   python3 --version
+   java -version
+   nextflow -version
    ```
 
-2. Mount the server's storage shares from WSL at stable paths. Use a
-   root-owned CIFS credentials file with restrictive permissions; do not put
-   SMB credentials in the MSConnect worker env file. The setup block creates
-   the mount directories if needed, but it cannot mount site shares without
-   their server/share names and credentials. Check that the raw share contains
-   expected files, the shared path contains approved references, and the
-   results share is writable.
+2. In **Admin → Agent setup**, register a DIA-NN processor with a unique name
+   and use the WSL2 setup block. Enter the Ethernet API URL and the server's
+   hyphenated share names. The one-time key is active immediately. Run the
+   generated block inside Ubuntu/WSL, not PowerShell. Keep SMB credentials in
+   the root-only CIFS credentials file; the worker env file holds the processor
+   key and runtime configuration.
 
-3. In MSConnect, open **Admin → Agent setup**, register a **DIA-NN processor
-   (WSL2)**, and use a unique name such as `diann-wsl-01`. Enter the WSL mount
-   roots for raw, results, and shared references. Copy the Bash setup block
-   shown by the page. The one-time key is active immediately.
+3. Confirm the setup reports the API reachable, all three CIFS mounts point to
+   `10.55.69.67`, and raw/shared are readable while results is writable. Run
+   the generated `discover` and `check` commands. Confirm the node reports
+   DIA-NN `2.7.0` and that the shared version catalog contains the matching
+   WSL executable path.
 
-4. Open Ubuntu (WSL2) on the processor, paste the copied block, and run it once.
-   It creates the expected mount directories, verifies the server shares are
-   mounted, clones or fast-forward updates `~/MSConnect2` from GitHub `main`,
-   writes the private worker env file, builds the pinned image, checks API
-   authentication and storage access, and starts the processor. If a check
-   fails, the script stops and prints what needs fixing; rerun the same block
-   after fixing it. Confirm that the node is healthy in **Nodes & compute** and
-   its engine/version are `diann` / `2.7.0`.
+4. Validate in two stages. First run DIA-NN 2.7.0 locally on maxquant against
+   one raw file on that computer and a compatible local reference. Then queue
+   one MSConnect job and confirm the worker reads input from the raw share,
+   writes report/log/manifest files to the results share, and the server
+   imports them. The first stage verifies the engine/input combination; the
+   second verifies API, network mounts, scheduling, and output handoff.
 
-5. For a first operational check, queue one known DIA-NN job with an approved
-   reference, watch `docker compose logs -f processor-diann`, and confirm the
-   job completes with a report, log, workflow manifest, and imported results.
-   The provisioned worker's Compose service is named `processor-diann` in its
-   standalone worker project.
+5. Start in the foreground for the first supervised job:
 
-Docker Desktop must start after Windows sign-in for the worker to restart.
-Enable Docker Desktop startup on sign-in, keep the WSL storage mounts available,
-and check the worker project after reboot with `docker compose ps` and
-`docker compose logs`.
+   ```powershell
+   .\processor\run.ps1 -ProjectDir C:\MSConnect2 -EnvFile '\\wsl.localhost\Ubuntu\home\rtklab\.config\msconnect\diann-worker.env' -WslProjectDir /mnt/c/MSConnect2 -Distro Ubuntu -Action run
+   ```
+
+   The worker claims all eligible jobs automatically, so inspect the queue
+   before starting it. For sign-in startup, use `processor\install.ps1` and
+   verify the scheduled task exists and runs under the interactive Windows
+   user.
 
 ## Native WSL2 without Docker
 
-Native WSL2 can run `run_processor_agent --engine diann` when the pinned DIA-NN
-binary, .NET 8, Java, Nextflow, helper, workflow, and catalog are installed and
-visible at the configured paths. Use a separate env file and supervisor, and
-run `check_agent_runtime --role processor --engine diann --write-test` before
-starting. Treat this as a site-maintained deployment: verify the exact 2.7.0
-workflow against representative inputs before assigning production jobs. New
-nodes should use Docker Desktop + WSL2 unless the site has a specific reason to
-manage these runtimes directly.
+For more details on network troubleshooting, runtime setup, and the verified
+maxquant checkpoint, see [native WSL2 processor setup lessons](native-wsl2-processor-setup-lessons.md).

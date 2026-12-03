@@ -28,9 +28,9 @@ export default function AgentProvisioningPage() {
   const [resultsRoot, setResultsRoot] = useState("/mnt/msconnect/results");
   const [sharedRoot, setSharedRoot] = useState("/mnt/msconnect/shared");
   const [sambaServer, setSambaServer] = useState("");
-  const [rawShare, setRawShare] = useState("msconnect_raw");
-  const [resultsShare, setResultsShare] = useState("msconnect_results");
-  const [sharedShare, setSharedShare] = useState("msconnect_shared");
+  const [rawShare, setRawShare] = useState("msconnect-raw");
+  const [resultsShare, setResultsShare] = useState("msconnect-results");
+  const [sharedShare, setSharedShare] = useState("msconnect-shared");
   const [created, setCreated] = useState<AgentProvisioningCreated | null>(null);
   const [copied, setCopied] = useState<"key" | "setup" | null>(null);
   const [copyError, setCopyError] = useState("");
