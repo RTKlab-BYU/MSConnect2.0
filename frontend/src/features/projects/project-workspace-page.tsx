@@ -656,7 +656,7 @@ export default function ProjectWorkspacePage() {
         <CardContent className="grid gap-2">
           {(processingJobsQuery.data?.results ?? []).map((job) => (
             <div key={job.id} className="grid gap-2 rounded-md border p-3 md:grid-cols-[minmax(0,1fr)_130px_160px_150px] md:items-center">
-              <div className="min-w-0"><div className="truncate font-medium">{job.run_name || job.raw_file_filename}</div><div className="truncate text-xs text-muted-foreground">{job.pipeline_name} {job.pipeline_version} · {job.raw_file_filename}</div></div>
+              <div className="min-w-0"><div className="truncate font-medium">{job.run_name || job.raw_file_filename}</div><Link className="block truncate text-xs text-primary underline decoration-dotted underline-offset-4" to={`/projects/${projectId}/samples/${job.sample_id}`}>{job.pipeline_name} {job.pipeline_version} · {job.raw_file_filename}</Link></div>
               <StatusBadge status={job.status} />
               <div className="truncate text-sm text-muted-foreground">{job.node_name || "Awaiting processor"}</div>
               <div className="text-xs text-muted-foreground">{formatDate(job.started_at || job.created_at)}</div>
@@ -692,8 +692,8 @@ export default function ProjectWorkspacePage() {
             {hyePairs.map((pair) => (
               <div key={pair.key} className="grid gap-3 rounded-md border p-3 lg:grid-cols-[120px_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-center">
                 <div><div className="font-semibold">{pair.label}</div><div className="text-xs text-muted-foreground">{pair.worklistName || "Worklist"}</div></div>
-                <HyeRunSummary label="A" row={pair.a[0]} duplicates={Math.max(0, pair.a.length - 1)} />
-                <HyeRunSummary label="B" row={pair.b[0]} duplicates={Math.max(0, pair.b.length - 1)} />
+                <HyeRunSummary projectId={projectId} label="A" row={pair.a[0]} duplicates={Math.max(0, pair.a.length - 1)} />
+                <HyeRunSummary projectId={projectId} label="B" row={pair.b[0]} duplicates={Math.max(0, pair.b.length - 1)} />
                 <div className="flex flex-wrap gap-1">
                   {pair.issues.length ? <span className="text-xs font-semibold text-warning">Needs attention</span> : <span className="text-xs font-semibold text-success">Pair structure valid</span>}
                 </div>
@@ -779,7 +779,6 @@ export default function ProjectWorkspacePage() {
             <MetricCard label="Reported proteins" value={data?.summary.reported_protein_count ?? 0} detail="existing quantification" />
             <MetricCard label="Reported peptides" value={data?.summary.reported_peptide_count ?? 0} detail="existing quantification" />
             <MetricCard label="Reported precursors" value={data?.summary.reported_precursor_count ?? 0} detail="existing quantification" />
-            <Button asChild variant="secondary" className="h-auto min-h-16"><Link to={`/spectra?project=${projectId}`}><BarChart3 className="h-4 w-4" />Explore spectra and results</Link></Button>
           </CardContent>
         </Card>
       </section>
@@ -873,9 +872,9 @@ export default function ProjectWorkspacePage() {
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-3 border-t pt-2">
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-muted-foreground">{row.raw_file ? "Uploaded File" : "Expected File"}</div>
-                    <div className="truncate font-mono text-xs" title={row.raw_file?.filename || row.run.expected_filename || ""}>
+                    <Link className="block truncate font-mono text-xs text-primary underline decoration-dotted underline-offset-4" title={row.raw_file?.filename || row.run.expected_filename || ""} to={`/projects/${projectId}/samples/${row.sample.id}`}>
                       {row.raw_file?.filename || row.run.expected_filename || "Awaiting upload"}
-                    </div>
+                    </Link>
                   </div>
                   <div className="text-right">
                     <div className="text-xs text-muted-foreground">Protein groups</div>
@@ -917,7 +916,7 @@ export default function ProjectWorkspacePage() {
                       <Link className="block truncate text-xs text-muted-foreground hover:text-foreground" title={row.sample.name} to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.sample.name}</Link>
                     </td>
                     <td className="min-w-0 px-2 py-2">
-                      <div className="truncate font-mono text-xs" title={row.raw_file?.filename || row.run.expected_filename || ""}>{row.raw_file?.filename || row.run.expected_filename || "Awaiting upload"}</div>
+                      <Link className="block truncate font-mono text-xs text-primary underline decoration-dotted underline-offset-4" title={row.raw_file?.filename || row.run.expected_filename || ""} to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.raw_file?.filename || row.run.expected_filename || "Awaiting upload"}</Link>
                     </td>
                     <td className="px-2 py-2"><StatusBadge status={runProgressStatus(row)} /></td>
                     <td className="px-2 py-2 font-semibold">{row.stats.reported_protein_count || row.stats.protein_quant_count || "—"}</td>
@@ -1143,14 +1142,14 @@ function buildHyePairs(rows: ProjectResearcherRun[]): HyePairGroup[] {
   }).sort((left, right) => left.label.localeCompare(right.label, undefined, { numeric: true }));
 }
 
-function HyeRunSummary({ label, row, duplicates }: { label: "A" | "B"; row?: ProjectResearcherRun; duplicates: number }) {
+function HyeRunSummary({ projectId, label, row, duplicates }: { projectId: number; label: "A" | "B"; row?: ProjectResearcherRun; duplicates: number }) {
   if (!row) return <div className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">HYE-{label} is not in this worklist</div>;
   const fileState = row.raw_file ? "File " + row.raw_file.status : "Waiting for raw file";
   const processorState = row.processing_job?.node_name || (row.processing_job ? "Processor assigned" : "Not queued");
   return (
     <div className="min-w-0 rounded-md bg-muted px-3 py-2">
       <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold text-muted-foreground">HYE-{label}</span><StatusBadge status={row.run.status} />{row.processing_job ? <StatusBadge status={row.processing_job.status} /> : null}</div>
-      <div className="mt-1 truncate text-sm font-medium" title={row.raw_file?.filename || row.run.expected_filename}>{row.raw_file?.filename || row.run.expected_filename || row.run.run_name}</div>
+      <Link className="mt-1 block truncate text-sm font-medium text-primary underline decoration-dotted underline-offset-4" title={row.raw_file?.filename || row.run.expected_filename} to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.raw_file?.filename || row.run.expected_filename || row.run.run_name}</Link>
       <div className="mt-1 text-xs text-muted-foreground">{fileState} / {processorState}{duplicates > 0 ? " / " + (duplicates + 1) + " entries" : ""}</div>
     </div>
   );
@@ -1254,7 +1253,7 @@ function RunDetail({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <CardTitle>{row.run.run_name}</CardTitle>
-            <CardDescription>{row.worklist_name || "No worklist"} · {row.run.expected_filename || "No expected filename"}</CardDescription>
+          <CardDescription>{row.worklist_name || "No worklist"} · <Link className="text-primary underline underline-offset-2" to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.run.expected_filename || "No expected filename"}</Link></CardDescription>
           </div>
           <Button variant="secondary" onClick={onEdit}>
             <Settings2 className="h-4 w-4" />
@@ -1265,7 +1264,7 @@ function RunDetail({
       <CardContent className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-lg border p-3">
           <div className="text-xs font-bold uppercase text-muted-foreground">Raw file</div>
-          <div className="mt-2 font-semibold">{row.raw_file?.filename ?? "Missing"}</div>
+          <Link className="mt-2 block break-all font-semibold text-primary underline decoration-dotted underline-offset-4" to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.raw_file?.filename ?? "Missing"}</Link>
           <div className="mt-1 text-sm text-muted-foreground">
             {row.raw_file ? (
               formatBytes(row.raw_file.size_bytes)
@@ -1286,10 +1285,10 @@ function RunDetail({
           <div className="mt-1 text-sm text-muted-foreground">{row.processing_job?.pipeline_name ?? "Queue when raw file is ready"}</div>
         </div>
         <div className="rounded-lg border p-3">
-          <div className="text-xs font-bold uppercase text-muted-foreground">Spectra</div>
+          <div className="text-xs font-bold uppercase text-muted-foreground">MS2 spectra</div>
           <div className="mt-2 font-semibold">{row.stats.indexed_spectra_count || row.stats.ms2_spectra_count || "-"}</div>
           <div className="mt-1 text-sm text-muted-foreground">
-            {row.raw_file ? <Link className="font-medium text-primary" to={`/spectra?rawFile=${row.raw_file.id}`}>Open spectra viewer</Link> : "No raw file yet"}
+            {row.raw_file ? <Link className="font-medium text-primary underline underline-offset-2" to={`/projects/${projectId}/samples/${row.sample.id}`}>Open sample report</Link> : "No raw file yet"}
           </div>
         </div>
       </CardContent>

@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import itertools
 import json
 import math
 import mimetypes
@@ -939,6 +940,7 @@ class ProcessingNodeEventSerializer(BaseSerializer):
 class ProcessingJobSerializer(BaseSerializer):
     node_name = serializers.CharField(source="node.name", read_only=True)
     project_id = serializers.IntegerField(source="run.sample.experiment.project_id", read_only=True)
+    sample_id = serializers.IntegerField(source="run.sample_id", read_only=True)
     project_code = serializers.CharField(source="run.sample.experiment.project.code", read_only=True)
     run_name = serializers.CharField(source="run.run_name", read_only=True)
     raw_file_filename = serializers.CharField(source="raw_file.filename", read_only=True)
@@ -7868,6 +7870,51 @@ class ProcessingJobArtifactViewSet(AuthenticatedModelViewSet):
     def download(self, request, pk=None):
         artifact = self.get_object()
         return _managed_file_response(artifact.path)
+
+    @action(detail=True, methods=["get"])
+    def preview(self, request, pk=None):
+        artifact = self.get_object()
+        path = _resolve_managed_read_path(artifact.path)
+        if not path.is_file():
+            raise ValidationError({"file": "This artifact is not available."})
+        suffix = path.suffix.lower()
+        if suffix not in {".log", ".txt", ".csv", ".tsv", ".pr", ".pg", ".parquet"}:
+            raise ValidationError({"file": "Preview is not available for this file type."})
+        try:
+            if suffix == ".parquet":
+                import pyarrow.parquet as parquet
+
+                parquet_file = parquet.ParquetFile(path)
+                columns = parquet_file.schema.names
+                table = next(parquet_file.iter_batches(batch_size=200), None)
+                rows = table.to_pylist() if table is not None else []
+                content = None
+                truncated = parquet_file.metadata.num_rows > len(rows)
+            elif suffix in {".csv", ".tsv", ".pr", ".pg"}:
+                delimiter = "\t" if suffix in {".tsv", ".pr", ".pg"} else ","
+                with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+                    reader = csv.reader(handle, delimiter=delimiter)
+                    columns = next(reader, [])
+                    preview_rows = list(itertools.islice(reader, 201))
+                    truncated = len(preview_rows) > 200
+                    rows = [dict(zip(columns, row, strict=False)) for row in preview_rows[:200]]
+                content = None
+            else:
+                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                    content = handle.read(500_000)
+                columns = []
+                rows = []
+                truncated = path.stat().st_size > 500_000
+        except (OSError, ValueError, ImportError) as exc:
+            raise ValidationError({"file": "This file could not be previewed."}) from exc
+        return Response({
+            "filename": path.name,
+            "format": suffix.lstrip("."),
+            "columns": columns,
+            "rows": rows,
+            "content": content,
+            "truncated": truncated,
+        })
 
 
 class AcquisitionWorklistViewSet(AuthenticatedModelViewSet):

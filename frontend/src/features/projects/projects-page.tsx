@@ -367,7 +367,13 @@ export default function ProjectsPage() {
                 </form>
               </DialogContent>
             </Dialog>
-            <Button asChild variant="secondary"><Link to="/worklist-generator">Full setup</Link></Button>
+            <Button type="button" variant="secondary" onClick={() => {
+              setSetupError("");
+              setPreflightError("");
+              setPreflightPreview(null);
+              setStep(0);
+              setDialogOpen(true);
+            }}>Full setup</Button>
           </>
           )
         }

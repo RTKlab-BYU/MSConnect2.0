@@ -627,6 +627,7 @@ export type ProcessingJob = {
   node: EntityId | null;
   node_name: string | null;
   project_id: EntityId;
+  sample_id: EntityId;
   project_code: string;
   run_name: string;
   raw_file_filename: string;

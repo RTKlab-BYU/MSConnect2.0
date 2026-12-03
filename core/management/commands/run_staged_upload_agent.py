@@ -76,10 +76,8 @@ class Command(BaseCommand):
             try:
                 config = client.get_config()
                 root = Path(config["source_root"]) if config.get("source_root") else None
-                if root is not None:
-                    self._validate_root(root)
-                if not root and not any(route.get("source_path") for route in config.get("routes", [])):
-                    raise CommandError("No acquisition output folders are configured on this watcher's active worklists.")
+                if root is None and not config.get("routes"):
+                    self.stdout.write("No acquisition source is configured yet; waiting for server configuration.")
                 candidates = 0
                 uploads_completed = 0
                 latest_candidate = None
@@ -161,15 +159,6 @@ class Command(BaseCommand):
             if options["once"]:
                 return
             time.sleep(max(1, int(options["interval"])))
-
-    @staticmethod
-    def _validate_root(root):
-        if not root.exists() or not root.is_dir():
-            raise CommandError(f"Approved acquisition source root does not exist: {root}")
-        try:
-            next(root.iterdir(), None)
-        except OSError as exc:
-            raise CommandError(f"Server-designated acquisition folder is not readable by this account: {root}: {exc}") from exc
 
     @staticmethod
     def _safe_join(base, relative):

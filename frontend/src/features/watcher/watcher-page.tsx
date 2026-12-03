@@ -468,11 +468,12 @@ export default function WatcherPage() {
             <CardContent className="grid gap-3">
               {sessions.map((session) => {
                 const mode = sessionDeliveryMode(session);
+                const matchedRun = projectRuns.find((row) => row.run.id === session.run);
                 return (
                   <div key={session.id} className="rounded-2xl border bg-background/60 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
-                        <div className="font-semibold">{session.filename}</div>
+                        {matchedRun ? <Link className="font-semibold text-primary underline decoration-dotted underline-offset-4" to={`/projects/${selectedProjectId}/samples/${matchedRun.sample.id}`}>{session.filename}</Link> : <div className="font-semibold">{session.filename}</div>}
                         <div className="text-sm text-muted-foreground">
                           {formatBytes(session.size_bytes)} · {deliveryModeLabel(mode === "watcher" ? "watcher" : "direct")} · updated {formatDate(session.updated_at)}
                         </div>

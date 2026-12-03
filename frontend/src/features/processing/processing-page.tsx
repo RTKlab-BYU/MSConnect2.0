@@ -127,7 +127,7 @@ export default function ProcessingPage() {
       cell: ({ row }) => <StatusBadge status={row.original.status} />,
     },
     { accessorKey: "run_name", header: "Run", cell: ({ row }) => <div className="min-w-[220px] max-w-[320px] break-words">{row.original.run_name || "-"}</div> },
-    { accessorKey: "raw_file_filename", header: "Raw File", cell: ({ row }) => <div className="min-w-[240px] max-w-[340px] break-all font-mono text-xs">{row.original.raw_file_filename || "-"}</div> },
+    { accessorKey: "raw_file_filename", header: "Raw File", cell: ({ row }) => row.original.raw_file_filename ? <Link className="block min-w-[240px] max-w-[340px] break-all font-mono text-xs text-primary underline decoration-dotted underline-offset-4" to={`/projects/${row.original.project_id}/samples/${row.original.sample_id}`}>{row.original.raw_file_filename}</Link> : "-" },
     {
       accessorKey: "pipeline_name",
       header: "Pipeline",

@@ -2,7 +2,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ArrowRight,
-  Database,
   FileUp,
   FlaskConical,
   LineChart,
@@ -69,7 +68,7 @@ const featureLinks = [
   },
   {
     title: "QC Workspace",
-    description: "HYE pairs, QC overview, chromatogram-backed checks, and exception review.",
+    description: "HYE pairs, QC overview, and exception review.",
     href: "/qc",
     icon: Microscope,
   },
@@ -78,12 +77,6 @@ const featureLinks = [
     description: "Direct upload sessions, raw-file storage registration, and file intake checks.",
     href: "/admin/nodes?view=compute&type=watcher",
     icon: FileUp,
-  },
-  {
-    title: "Spectra",
-    description: "Raw-file spectra, chromatograms, and run-level inspection surfaces.",
-    href: "/spectra",
-    icon: Database,
   },
   {
     title: "Settings",

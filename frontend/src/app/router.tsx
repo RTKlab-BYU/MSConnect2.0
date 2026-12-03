@@ -28,7 +28,6 @@ const QcPage = lazy(() => import("@/features/qc/qc-page"));
 const HyePairPage = lazy(() => import("@/features/qc/hye-pair-page"));
 const MonitoringPage = lazy(() => import("@/features/monitoring/monitoring-page"));
 const ProcessingPage = lazy(() => import("@/features/processing/processing-page"));
-const SpectraPage = lazy(() => import("@/features/spectra/spectra-page"));
 const WatcherPage = lazy(() => import("@/features/watcher/watcher-page"));
 const UploadsPage = lazy(() => import("@/features/uploads/uploads-page"));
 const SettingsPage = lazy(() => import("@/features/settings/settings-page"));
@@ -227,14 +226,6 @@ export const router = createBrowserRouter(
             <RoleGuard allow={["admin", "pi"]}>
               <Navigate to="/admin/nodes?view=compute" replace />
             </RoleGuard>
-          ),
-        },
-        {
-          path: "spectra",
-          element: (
-            <Suspense fallback={<RouteFallback label="Loading spectra viewer" />}>
-              <SpectraPage />
-            </Suspense>
           ),
         },
         {
