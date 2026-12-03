@@ -2819,7 +2819,14 @@ import json
 from core.agents.diann_inventory import discover_windows_diann_installations
 print(json.dumps(discover_windows_diann_installations(force=True)))
 ')"
-if ! "$HOME/.venvs/msconnect/bin/python" -c 'import json,sys; rows=json.loads(sys.argv[1]); sys.exit(0 if any(row.get("version") == "2.7.0" for row in rows) else 1)' "$inventory_json"; then
+has_diann_270() {
+  "$HOME/.venvs/msconnect/bin/python" -c '
+import json, sys
+rows = json.loads(sys.argv[1])
+sys.exit(0 if any(row.get("version") == "2.7.0" for row in rows) else 1)
+' "$1"
+}
+if ! has_diann_270 "$inventory_json"; then
   echo "Windows DiaNN 2.7.0 was not found. Downloading and installing the verified 2.7.0 Academia MSI."
   windows_installer="$(wslpath -w "$repo_dir/ops/install-windows-diann.ps1")"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$windows_installer" -Version 2.7.0
@@ -2829,7 +2836,10 @@ from core.agents.diann_inventory import discover_windows_diann_installations
 print(json.dumps(discover_windows_diann_installations(force=True)))
 ')"
 fi
-"$HOME/.venvs/msconnect/bin/python" -c 'import json,sys; rows=json.loads(sys.argv[1]); sys.exit(0 if any(row.get("version") == "2.7.0" for row in rows) else 1)' "$inventory_json" || { echo "DiaNN 2.7.0 is still not discoverable after installation." >&2; exit 1; }
+has_diann_270 "$inventory_json" || {
+  echo "DiaNN 2.7.0 is still not discoverable after installation." >&2
+  exit 1
+}
 "$HOME/.venvs/msconnect/bin/python" "$repo_dir/ops/msconnect_diann_processor.py" discover --env-file "$env_file" --project-dir "$repo_dir"
 "$HOME/.venvs/msconnect/bin/python" "$repo_dir/ops/msconnect_diann_processor.py" check --env-file "$env_file" --project-dir "$repo_dir"
 echo "Inventory reported. Add approved Windows executable paths to the shared versions.json before enabling jobs."
