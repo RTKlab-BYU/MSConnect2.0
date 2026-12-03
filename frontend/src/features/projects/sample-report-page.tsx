@@ -1,7 +1,8 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { ArrowLeft, BarChart3, Download, ExternalLink, FlaskConical, HardDrive, Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowLeft, BarChart3, Eye, FlaskConical, Loader2 } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 import { MetricCard, PageHero } from "@/components/layout/page-section";
 import { Breadcrumbs } from "@/components/ui/breadcrumb";
@@ -13,9 +14,17 @@ import { fetchCurrentUser, fetchProjectResearcherStatus, fetchRunSummary, queryK
 import type { ProjectResearcherRun, RunSummary } from "@/lib/api/types";
 import { formatBytes, formatDate } from "@/lib/format";
 import { isOperatorRole } from "@/lib/ui-surface";
-import { ChromatogramPanel } from "@/features/visualization/chromatogram-panel";
+import { getResource } from "@/lib/api/client";
+import type { ProcessingArtifactPreview } from "@/lib/api/types";
 
 const numberFormat = new Intl.NumberFormat();
+const researcherArtifactNames = new Set([
+  "report.parquet",
+  "report.pg_matrix.tsv",
+  "report.pr_matrix.tsv",
+  "report.stats.tsv",
+  "report.protein_description.tsv",
+]);
 
 export default function SampleReportPage() {
   const projectId = Number(useParams().projectId);
@@ -130,39 +139,6 @@ export default function SampleReportPage() {
         <MetricCard label="Peptides" value={metric(totals.reported_peptide_count || totals.peptide_quant_count)} detail="reported or quantified" />
       </section>
 
-      {allRawFiles[0] ? <ChromatogramPanel rawFile={allRawFiles[0]} /> : null}
-
-      <Card>
-        <CardHeader>
-          <CardTitle>DIA-NN Outputs</CardTitle>
-          <CardDescription>Report files and supporting outputs for each run. This is the quickest place to find the actual DIA-NN artifacts.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3">
-          {sampleRuns.map((item) => {
-            const job = item.row.processing_job;
-            return (
-              <div key={item.row.run.id} className="rounded-lg border bg-background/50 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-bold">{item.row.run.run_name}</div>
-                    <div className="text-xs text-muted-foreground">{item.row.raw_file?.filename ?? "No raw file attached"}</div>
-                  </div>
-                  <StatusBadge status={job?.status ?? item.row.run.status} />
-                </div>
-                <div className="mt-3 grid gap-2 text-sm">
-                  <ResultLine label="DIA-NN report" value={fileLink(diannReportPath(item) ?? "-")} />
-                  <ResultLine label="Protein table" value={fileLink(resultFilePath(job, "protein_table") ?? "-")} />
-                  <ResultLine label="Peptide table" value={fileLink(resultFilePath(job, "peptide_table") ?? "-")} />
-                  <ResultLine label="Speclib" value={fileLink(diannSpeclibPath(item) ?? "-")} />
-                  <ResultLine label="Log" value={fileLink(job?.log_path ?? "-")} />
-                  <ResultLine label="Runtime manifest" value={fileLink(runtimeManifestPath(job) ?? "-")} />
-                </div>
-              </div>
-            );
-          })}
-        </CardContent>
-      </Card>
-
       <section className="grid gap-4 xl:grid-cols-[360px_1fr]">
         <Card>
           <CardHeader>
@@ -228,13 +204,13 @@ export default function SampleReportPage() {
                     <td className="px-3 py-3 font-mono">{row.run.worklist_position ?? "-"}</td>
                     <td className="px-3 py-3">
                       <div className="font-semibold">{row.run.run_name}</div>
-                      <div className="break-words text-xs text-muted-foreground">{row.run.expected_filename || "No expected filename"}</div>
+                      <div className="break-words text-xs">{row.run.expected_filename ? fileLink(row.run.expected_filename, "text-muted-foreground", projectId, sampleId) : "No expected filename"}</div>
                     </td>
                     <td className="px-3 py-3"><StatusBadge status={row.run.file_role} /></td>
                     <td className="px-3 py-3">
                       {row.raw_file ? (
                         <div>
-                          <div className="font-semibold">{row.raw_file.filename}</div>
+                          <div className="font-semibold">{fileLink(row.raw_file.filename, "", projectId, sampleId)}</div>
                           <div className="text-xs text-muted-foreground">{formatBytes(row.raw_file.size_bytes)}</div>
                         </div>
                       ) : (
@@ -258,8 +234,8 @@ export default function SampleReportPage() {
       <section className="grid gap-4 xl:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Run Results</CardTitle>
-            <CardDescription>Result files and artifacts written by the processor for each run.</CardDescription>
+            <CardTitle>Search results</CardTitle>
+            <CardDescription>DIA-NN reports and result tables. Workflow logs and bookkeeping are available under advanced files.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
             {sampleRuns.map((item) => (
@@ -267,7 +243,7 @@ export default function SampleReportPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-bold">{item.row.run.run_name}</div>
-                    <div className="text-xs text-muted-foreground">{item.row.raw_file?.filename ?? "No raw file attached"}</div>
+                    <div className="text-xs text-muted-foreground">{item.row.raw_file?.filename ? fileLink(item.row.raw_file.filename, "text-muted-foreground", projectId, sampleId) : "No raw file attached"}</div>
                   </div>
                   <StatusBadge status={item.row.processing_job?.status ?? item.row.run.status} />
                 </div>
@@ -278,30 +254,35 @@ export default function SampleReportPage() {
                   <div className="mt-3 text-sm text-muted-foreground">Run summary unavailable.</div>
                 ) : (
                   <div className="mt-3 grid gap-3">
+                    {item.row.processing_job?.status === "complete" && item.row.stats.reported_protein_count === 0 && item.row.stats.reported_precursor_count === 0 && (item.summary?.artifacts ?? []).some((artifact) => displayFilename(artifact.path).toLowerCase() === "report.stats.tsv") ? (
+                      <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm" role="status">
+                        <div className="font-semibold">Search completed with no identifications</div>
+                        <p className="mt-1 text-muted-foreground">DIA-NN reported 0 precursors and 0 proteins for this run. Review the input file, FASTA or library, and search settings.</p>
+                      </div>
+                    ) : null}
                     <div className="grid gap-2 text-sm">
-                  <ResultLine label="Report" value={artifactLink(item.summary, "diann_report")} />
-                  <ResultLine label="Speclib" value={artifactLink(item.summary, "other", "diann_speclib")} />
-                  <ResultLine label="Log" value={artifactLink(item.summary, "log", undefined, item.row.processing_job?.log_path)} />
-                  <ResultLine label="Runtime manifest" value={artifactLink(item.summary, "other", "runtime_manifest")} />
+                      <ResultLine label="DIA-NN report" value={artifactLink(item.summary, "diann_report", undefined, undefined, projectId, sampleId)} />
+                      <ResultLine label="Protein-group matrix" value={namedArtifactLink(item.summary, ["report.pg_matrix.tsv"], projectId, sampleId)} />
+                      <ResultLine label="Precursor matrix" value={namedArtifactLink(item.summary, ["report.pr_matrix.tsv"], projectId, sampleId)} />
+                      <ResultLine label="Search statistics" value={namedArtifactLink(item.summary, ["report.stats.tsv"], projectId, sampleId)} />
+                      <ResultLine label="Protein descriptions" value={namedArtifactLink(item.summary, ["report.protein_description.tsv"], projectId, sampleId)} />
                     </div>
-                    <div>
-                      <div className="mb-2 text-xs font-black uppercase tracking-[0.16em] text-muted-foreground">Artifacts</div>
-                      <div className="grid gap-2">
-                        {(item.summary?.artifacts ?? []).map((artifact) => (
+                    <details className="rounded-md border px-3 py-2">
+                      <summary className="cursor-pointer text-sm font-semibold">Advanced files ({(item.summary?.artifacts ?? []).filter((artifact) => !isResearchArtifact(artifact.path)).length})</summary>
+                      <div className="mt-3 grid gap-2">
+                        {(item.summary?.artifacts ?? []).filter((artifact) => !isResearchArtifact(artifact.path)).map((artifact) => (
                           <div key={artifact.id} className="rounded-md border bg-background p-2 text-xs">
                             <div className="flex flex-wrap items-center gap-2">
                               <Badge variant="neutral">{artifact.artifact_type}</Badge>
                               {artifact.format ? <Badge variant="info">{artifact.format}</Badge> : null}
                               {artifact.retained ? <Badge variant="success">Retained</Badge> : <Badge variant="warning">Dropped</Badge>}
                             </div>
-                            <div className="mt-1">{fileLink(artifact.path, "break-all font-mono text-[11px] text-muted-foreground", `/processing-job-artifacts/${artifact.id}/download/`)}</div>
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">{fileLink(artifact.path, "break-all font-mono text-[11px] text-muted-foreground", projectId, sampleId)}<ArtifactPreviewButton artifactId={artifact.id} filename={displayFilename(artifact.path)} /></div>
                           </div>
                         ))}
-                        {!item.summary?.artifacts?.length ? (
-                          <div className="text-sm text-muted-foreground">No artifact records yet.</div>
-                        ) : null}
+                        {!(item.summary?.artifacts ?? []).some((artifact) => !isResearchArtifact(artifact.path)) ? <p className="text-sm text-muted-foreground">No advanced files for this run.</p> : null}
                       </div>
-                    </div>
+                    </details>
                   </div>
                 )}
               </div>
@@ -321,12 +302,12 @@ export default function SampleReportPage() {
                 {allRawFiles.map((rawFile) => (
                   <div key={rawFile.id} className="rounded-md border bg-background p-2 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-semibold">{rawFile.filename}</div>
+                      <div className="font-semibold">{fileLink(rawFile.filename, "", projectId, sampleId)}</div>
                       <StatusBadge status={rawFile.status} />
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
                       <div>{formatBytes(rawFile.size_bytes)}</div>
-                      {fileLink(rawFile.storage_path, "break-all", `/raw-files/${rawFile.id}/download/`, rawFile.filename)}
+                      {fileLink(rawFile.filename, "break-all", projectId, sampleId)}
                     </div>
                   </div>
                 ))}
@@ -344,7 +325,7 @@ export default function SampleReportPage() {
                       <StatusBadge status={derivative.status} />
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
-                      {fileLink(derivative.path, "break-all", `/raw-file-derivatives/${derivative.id}/download/`)}
+                      {fileLink(derivative.path, "break-all", projectId, sampleId)}
                       <div>{derivative.format || "Unknown format"}</div>
                     </div>
                   </div>
@@ -358,44 +339,47 @@ export default function SampleReportPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Combined Artifacts</CardTitle>
-          <CardDescription>All sample-level artifacts collected from the latest run summaries.</CardDescription>
+          <CardTitle>All files (advanced)</CardTitle>
+          <CardDescription>Technical workflow files and supporting outputs stay available here without crowding the search results.</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="table-scroll rounded-lg border">
-            <table className="w-full min-w-[900px] text-sm">
-              <thead className="bg-secondary/65 text-left text-xs uppercase tracking-[0.08em] text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-3">Run</th>
-                  <th className="px-3 py-3">Artifact</th>
-                  <th className="px-3 py-3">Format</th>
-                  <th className="px-3 py-3">Path</th>
-                </tr>
-              </thead>
-              <tbody>
-                {allArtifacts.map((artifact) => (
-                  <tr key={artifact.id} className="border-t">
-                    <td className="px-3 py-3">{artifact.run_name}</td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="neutral">{artifact.artifact_type}</Badge>
-                        {artifact.retained ? <Badge variant="success">Retained</Badge> : <Badge variant="warning">Dropped</Badge>}
-                      </div>
-                    </td>
-                    <td className="px-3 py-3">{artifact.format || "-"}</td>
-                    <td className="px-3 py-3">{fileLink(artifact.path, "break-all font-mono text-xs", `/processing-job-artifacts/${artifact.id}/download/`)}</td>
-                  </tr>
-                ))}
-                {!allArtifacts.length ? (
+          <details className="rounded-md border px-3 py-2">
+            <summary className="cursor-pointer text-sm font-semibold">Show all files ({allArtifacts.length})</summary>
+            <div className="table-scroll mt-3 rounded-lg border">
+              <table className="w-full min-w-[900px] text-sm">
+                <thead className="bg-secondary/65 text-left text-xs uppercase tracking-[0.08em] text-muted-foreground">
                   <tr>
-                    <td className="px-3 py-4 text-muted-foreground" colSpan={4}>
-                      No artifacts found for this sample yet.
-                    </td>
+                    <th className="px-3 py-3">Run</th>
+                    <th className="px-3 py-3">Artifact</th>
+                    <th className="px-3 py-3">Format</th>
+                    <th className="px-3 py-3">Path</th>
                   </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {allArtifacts.map((artifact) => (
+                    <tr key={artifact.id} className="border-t">
+                      <td className="px-3 py-3">{artifact.run_name}</td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="neutral">{artifact.artifact_type}</Badge>
+                          {artifact.retained ? <Badge variant="success">Retained</Badge> : <Badge variant="warning">Dropped</Badge>}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">{artifact.format || "-"}</td>
+                      <td className="px-3 py-3"><div className="flex flex-wrap items-center gap-2">{fileLink(artifact.path, "break-all font-mono text-xs", projectId, sampleId)}<ArtifactPreviewButton artifactId={artifact.id} filename={displayFilename(artifact.path)} /></div></td>
+                    </tr>
+                  ))}
+                  {!allArtifacts.length ? (
+                    <tr>
+                      <td className="px-3 py-4 text-muted-foreground" colSpan={4}>
+                        No artifacts found for this sample yet.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </details>
         </CardContent>
       </Card>
 
@@ -415,18 +399,9 @@ export default function SampleReportPage() {
                 <StatusBadge status={row.run.status} />
               </div>
               <div className="mt-2 grid gap-1 text-xs text-muted-foreground">
-                <span>Expected: {row.run.expected_filename || "-"}</span>
-                <span>Raw file: {row.raw_file?.filename ?? "missing"}</span>
-                <span className="break-all">Raw file: {row.raw_file ? fileLink(row.raw_file.storage_path, "", `/raw-files/${row.raw_file.id}/download/`, row.raw_file.filename) : "missing"}</span>
+                <span>Expected: {row.run.expected_filename ? fileLink(row.run.expected_filename, "", projectId, sampleId) : "-"}</span>
+                <span>Raw file: {row.raw_file?.filename ? fileLink(row.raw_file.filename, "", projectId, sampleId) : "missing"}</span>
               </div>
-              {row.raw_file ? (
-                <Button asChild className="mt-3" size="sm" variant="secondary">
-                  <Link to={`/spectra?rawFile=${row.raw_file.id}`}>
-                    <HardDrive className="h-3.5 w-3.5" />
-                    Open spectra
-                  </Link>
-                </Button>
-              ) : null}
             </div>
           ))}
         </CardContent>
@@ -453,25 +428,9 @@ function ResultLine({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function fileLink(value: string, className = "", downloadHref?: string, preferredFilename?: string) {
-  const href = downloadHref ? `/api${downloadHref}` : fileHref(value);
-  if (!href) {
-    return <span className={`break-all ${className}`.trim()} title={value}>{displayFilename(value)}</span>;
-  }
-  const label = downloadHref ? displayFilename(preferredFilename || value) : value;
-
-  return (
-    <a
-      className={`inline-flex items-center gap-1 break-all font-medium text-primary underline decoration-dotted underline-offset-4 hover:text-primary/80 ${className}`.trim()}
-      href={href}
-      rel={downloadHref ? undefined : "noreferrer"}
-      target={downloadHref ? undefined : "_blank"}
-      title={value}
-    >
-      <span>{label}</span>
-      {downloadHref ? <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-    </a>
-  );
+function fileLink(value: string, className: string, projectId: number, sampleId: number) {
+  if (!value || value === "-") return <span className={`break-all ${className}`.trim()}>-</span>;
+  return <Link className={`break-all font-medium text-primary underline decoration-dotted underline-offset-4 hover:text-primary/80 ${className}`.trim()} to={`/projects/${projectId}/samples/${sampleId}`} title={value}>{displayFilename(value)}</Link>;
 }
 
 function displayFilename(value: string) {
@@ -481,52 +440,52 @@ function displayFilename(value: string) {
     || basename;
 }
 
-function artifactLink(summary: RunSummary | undefined, artifactType: string, role?: string, fallback?: string) {
+function artifactLink(summary: RunSummary | undefined, artifactType: string, role: string | undefined, fallback: string | undefined, projectId: number, sampleId: number) {
   const artifact = (summary?.artifacts ?? []).find((item) => {
     if (item.artifact_type !== artifactType) return false;
     if (!role) return true;
     return item.metadata && typeof item.metadata === "object" && (item.metadata as Record<string, unknown>).role === role;
   });
-  return artifact ? fileLink(artifact.path, "", `/processing-job-artifacts/${artifact.id}/download/`) : fileLink(fallback ?? "-");
+  return artifact ? <span className="inline-flex flex-wrap items-center justify-end gap-2">{fileLink(artifact.path, "", projectId, sampleId)}<ArtifactPreviewButton artifactId={artifact.id} filename={displayFilename(artifact.path)} /></span> : fileLink(fallback ?? "-", "", projectId, sampleId);
 }
 
-function fileHref(value: string) {
-  if (!value || value === "-") return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return value;
-  return null;
+function namedArtifactLink(summary: RunSummary | undefined, filenames: string[], projectId: number, sampleId: number) {
+  const wanted = new Set(filenames.map((filename) => filename.toLowerCase()));
+  const artifact = (summary?.artifacts ?? []).find((item) => wanted.has(displayFilename(item.path).toLowerCase()));
+  return artifact ? <span className="inline-flex flex-wrap items-center justify-end gap-2">{fileLink(artifact.path, "", projectId, sampleId)}<ArtifactPreviewButton artifactId={artifact.id} filename={displayFilename(artifact.path)} /></span> : fileLink("-", "", projectId, sampleId);
 }
 
-function artifactPath(summary: RunSummary | undefined, artifactType: string, role?: string): string | null {
-  const artifact = (summary?.artifacts ?? []).find((item) => {
-    if (item.artifact_type !== artifactType) return false;
-    if (!role) return true;
-    return item.metadata && typeof item.metadata === "object" && (item.metadata as Record<string, unknown>).role === role;
+function isResearchArtifact(path: string) {
+  return researcherArtifactNames.has(displayFilename(path).toLowerCase());
+}
+
+function ArtifactPreviewButton({ artifactId, filename }: { artifactId: number; filename: string }) {
+  const [open, setOpen] = useState(false);
+  const preview = useQuery({
+    queryKey: ["processing-job-artifact-preview", artifactId],
+    queryFn: () => getResource<ProcessingArtifactPreview>(`/processing-job-artifacts/${artifactId}/preview/`),
+    enabled: open,
   });
-  return artifact?.path ?? null;
-}
-
-function diannReportPath(item: { summary?: RunSummary; row: ProjectResearcherRun }) {
-  return artifactPath(item.summary, "diann_report");
-}
-
-function diannSpeclibPath(item: { summary?: RunSummary; row: ProjectResearcherRun }) {
-  return artifactPath(item.summary, "other", "diann_speclib");
-}
-
-function resultFilePath(job: ProjectResearcherRun["processing_job"], key: "protein_table" | "peptide_table") {
-  if (!job?.metadata || typeof job.metadata !== "object") return null;
-  const resultFiles = (job.metadata as Record<string, unknown>).result_files;
-  if (!resultFiles || typeof resultFiles !== "object") return null;
-  const path = (resultFiles as Record<string, unknown>)[`${key}_path`];
-  return typeof path === "string" && path.trim() ? path : null;
-}
-
-function runtimeManifestPath(job: ProjectResearcherRun["processing_job"]) {
-  if (!job?.stats || typeof job.stats !== "object") return null;
-  const runtime = (job.stats as Record<string, unknown>).runtime;
-  if (!runtime || typeof runtime !== "object") return null;
-  const path = (runtime as Record<string, unknown>).runtime_manifest_path;
-  return typeof path === "string" && path.trim() ? path : null;
+  const extension = filename.split(".").at(-1)?.toLowerCase();
+  if (!extension || !["log", "txt", "csv", "tsv", "pr", "pg", "parquet"].includes(extension)) return null;
+  return <>
+    <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(true)}><Eye className="h-3.5 w-3.5" />Preview</Button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-h-[85vh] w-[min(1100px,calc(100vw-2rem))] overflow-hidden">
+        <DialogHeader>
+          <DialogTitle className="break-all font-mono text-sm">{filename}</DialogTitle>
+          <DialogDescription>Showing the first 200 rows or 500 KB. Use the run report to review the surrounding processing context.</DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[65vh] overflow-auto rounded border bg-background p-3">
+          {preview.isLoading ? <div className="text-sm text-muted-foreground">Loading preview…</div> : null}
+          {preview.isError ? <div className="text-sm text-destructive">This file could not be previewed.</div> : null}
+          {preview.data?.content !== null && preview.data?.content !== undefined ? <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5">{preview.data.content}</pre> : null}
+          {preview.data && preview.data.content === null ? <div className="min-w-max"><table className="text-xs"><thead className="sticky top-0 bg-secondary"><tr>{preview.data.columns.map((column) => <th className="border px-2 py-1 text-left" key={column}>{column}</th>)}</tr></thead><tbody>{preview.data.rows.map((row, index) => <tr className="border-t" key={index}>{preview.data!.columns.map((column) => <td className="max-w-72 border px-2 py-1 align-top" key={column}>{String(row[column] ?? "")}</td>)}</tr>)}</tbody></table></div> : null}
+          {preview.data?.truncated ? <p className="mt-3 text-xs text-muted-foreground">Preview is limited; the file contains more data.</p> : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
 function RelativeStat({ label, value, projectValue }: { label: string; value: number; projectValue: number }) {
