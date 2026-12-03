@@ -971,6 +971,15 @@ export type RunSummary = {
   };
 };
 
+export type ProcessingArtifactPreview = {
+  filename: string;
+  format: string;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  content: string | null;
+  truncated: boolean;
+};
+
 export type ProjectResearcherRun = {
   run: Run;
   sample: Sample;
