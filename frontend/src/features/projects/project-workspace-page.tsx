@@ -59,7 +59,7 @@ import {
 } from "@/lib/api/queries";
 import { queryClient } from "@/lib/api/query-client";
 import { formatBytes, formatDate } from "@/lib/format";
-import type { AcquisitionWorklist, AnalysisBatch, DiannPreset, FileMatchException, FindingsWorkspace, ProjectResearcherRun, RawFile, ReferenceAsset, WorklistImportRow } from "@/lib/api/types";
+import type { AcquisitionWorklist, AnalysisBatch, FileMatchException, FindingsWorkspace, ProjectResearcherRun, RawFile, WorklistImportRow } from "@/lib/api/types";
 import { isOperatorRole } from "@/lib/ui-surface";
 
 const runStatusOptions = ["planned", "acquired", "imported", "processed", "failed"] as const;
@@ -1766,20 +1766,6 @@ function ProjectSharingDialog({ projectId, open, onOpenChange }: { projectId: nu
       </div>
     </DialogContent>
   </Dialog>;
-}
-
-function speclibModeLabel(mode?: string) {
-  if (mode === "reuse") return "Reuse speclib";
-  if (mode === "smoke") return "Smoke only";
-  if (mode === "build") return "Build speclib";
-  return "-";
-}
-
-function speclibModeDetail(mode?: string) {
-  if (mode === "reuse") return "Use the generated project speclib for report runs.";
-  if (mode === "smoke") return "Launcher check only. Not the production search path.";
-  if (mode === "build") return "Generate a project speclib on the first pass.";
-  return "Resolve the project preflight to see the DIA-NN speclib mode.";
 }
 
 function TextField(props: { label: string; value: string; onChange: (value: string) => void; type?: string }) {
