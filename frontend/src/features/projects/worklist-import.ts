@@ -1,6 +1,6 @@
 import type { WorklistImportRow } from "@/lib/api/types";
 
-export const roleOptions = ["sample", "qc", "hye", "prtc", "library", "blank", "true_blank", "wash", "calibration"] as const;
+export const roleOptions = ["sample", "qc", "hye", "prtc", "pq500", "library", "blank", "true_blank", "wash", "calibration"] as const;
 
 export type InstrumentWorklistKind = "lc" | "ms";
 
@@ -34,6 +34,7 @@ export function parseWorklistText(text: string, instrumentKind: InstrumentWorkli
     };
     const sourceFilename = value(["expected_filename", "expected file", "filename", "file name", "file", "raw file", "raw_file"]);
     const hye = getHyeFilenameTags(sourceFilename, pairOccurrences);
+    const pq500 = /(?:^|[_\-\s])PQ500(?:[_\-\s]|$)/i.test(sourceFilename);
     const suppliedSampleName = value(["sample_name", "sample", "sample id", "sample_id", "name"]);
     const sampleName = hye?.sampleName ?? (suppliedSampleName || sourceFilename);
     const expectedFilename = sourceFilename;
@@ -47,7 +48,8 @@ export function parseWorklistText(text: string, instrumentKind: InstrumentWorkli
     }
     const roleValue = value(["file_role", "role", "type"]).toLowerCase().replaceAll("-", "_").replaceAll(" ", "_");
     const vendorSampleType = value(["sample type"]).toLowerCase().replaceAll("-", "_").replaceAll(" ", "_");
-    const normalizedRole = roleValue || (roleOptions.includes(vendorSampleType as WorklistImportRow["file_role"]) ? vendorSampleType : hye ? "hye" : "sample");
+    const detectedQc = Boolean(hye || pq500 || /(?:^|[_\-\s])PRTC(?:[_\-\s]|$)/i.test(sourceFilename));
+    const normalizedRole = roleValue || (roleOptions.includes(vendorSampleType as WorklistImportRow["file_role"]) ? vendorSampleType : hye ? "hye" : pq500 ? "pq500" : "sample");
     if (roleValue && !roleOptions.includes(roleValue as WorklistImportRow["file_role"])) {
       throw new Error(`Row ${rowNumber} has unsupported file_role “${roleValue}”.`);
     }
@@ -57,7 +59,8 @@ export function parseWorklistText(text: string, instrumentKind: InstrumentWorkli
     const qcProgramValue = value(["qc_program", "qc program", "qc", "program"]).toLowerCase().replaceAll("-", "_").replaceAll(" ", "_");
     const qcProgram: WorklistImportRow["qc_program"] = qcProgramValue === "hye" || fileRole === "hye" || hye
       ? "hye"
-      : qcProgramValue === "prtc" || fileRole === "prtc" ? "prtc" : "";
+      : qcProgramValue === "prtc" || fileRole === "prtc" ? "prtc"
+      : qcProgramValue === "pq500" || fileRole === "pq500" || pq500 ? "pq500" : "";
     return {
       position: !vendorFormat && Number.isInteger(positionValue) && positionValue > 0 ? positionValue : index + 1,
       sample_name: sampleName,
@@ -74,8 +77,8 @@ export function parseWorklistText(text: string, instrumentKind: InstrumentWorkli
         source_format: vendorFormat ? `vendor_${instrumentKind}_worklist` : "csv_import",
         instrument_worklist_type: instrumentKind,
         source_filename: sourceFilename,
-        role_tagging_required: vendorFormat && !hye && !roleOptions.includes(vendorSampleType as WorklistImportRow["file_role"]),
-        role_confirmed: !vendorFormat || Boolean(hye) || roleOptions.includes(vendorSampleType as WorklistImportRow["file_role"]),
+        role_tagging_required: vendorFormat && !detectedQc && !roleOptions.includes(vendorSampleType as WorklistImportRow["file_role"]),
+        role_confirmed: !vendorFormat || detectedQc || roleOptions.includes(vendorSampleType as WorklistImportRow["file_role"]),
       },
     };
   });

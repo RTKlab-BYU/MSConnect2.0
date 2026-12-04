@@ -18,7 +18,7 @@ export default function AgentProvisioningPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get("view") === "compute" ? "compute" : "setup";
   const [createOpen, setCreateOpen] = useState(false);
-  const [role, setRole] = useState<"watcher" | "processor">("watcher");
+  const [role, setRole] = useState<"acquisition_agent" | "processor">("acquisition_agent");
   const [processorRuntime, setProcessorRuntime] = useState<"docker" | "host">("docker");
   const [name, setName] = useState("");
   const [apiUrl, setApiUrl] = useState(`${window.location.origin}/api`);
@@ -38,7 +38,7 @@ export default function AgentProvisioningPage() {
   const instrumentsQuery = useQuery({ queryKey: ["instruments", { page: 1, page_size: 500 }], queryFn: () => fetchInstruments({ page: 1, page_size: 500 }) });
   const instruments = (instrumentsQuery.data?.results ?? []).filter((item) => item.active && ["ms", "lcms"].includes(item.instrument_type));
   const createMutation = useMutation({
-    mutationFn: () => createProvisionedAgent(role === "watcher"
+    mutationFn: () => createProvisionedAgent(role === "acquisition_agent"
       ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), spool_root: "C:\\MSConnect2\\spool" }
       : {
         role,
@@ -59,7 +59,7 @@ export default function AgentProvisioningPage() {
     onSuccess: (value) => { setCreated(value); void agentsQuery.refetch(); },
   });
   const deleteMutation = useMutation({
-    mutationFn: ({ role: targetRole, id }: { role: "watcher" | "processor"; id: number }) => deleteProvisionedAgent(targetRole, id),
+    mutationFn: ({ role: targetRole, id }: { role: "acquisition_agent" | "processor"; id: number }) => deleteProvisionedAgent(targetRole, id),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["agent-provisioning"] }),
@@ -82,7 +82,7 @@ export default function AgentProvisioningPage() {
 
   return <div className="grid min-w-0 gap-4">
     <Breadcrumbs items={[{ label: "Administration", href: "/admin" }, { label: "Nodes & compute" }, ...(view === "compute" ? [{ label: "Compute" }] : [])]} />
-    <PageHero eyebrow="Machine access" title="Nodes & compute" description="Set up watcher and processor computers, monitor their health, and manage processing capacity." actions={<><Button variant="secondary" onClick={() => void agentsQuery.refetch()}><RefreshCw className="h-4 w-4" />Refresh</Button><Button onClick={() => { setSearchParams({ view: "setup" }); setCreateOpen(true); }}><Plus className="h-4 w-4" />Add a new node</Button></>} />
+    <PageHero eyebrow="Machine access" title="Nodes & compute" description="Set up acquisition agents and processor computers, monitor their health, and manage processing capacity." actions={<><Button variant="secondary" onClick={() => void agentsQuery.refetch()}><RefreshCw className="h-4 w-4" />Refresh</Button><Button onClick={() => { setSearchParams({ view: "setup" }); setCreateOpen(true); }}><Plus className="h-4 w-4" />Add a new node</Button></>} />
     <AdminTabs />
 
     <nav aria-label="Nodes and compute sections" className="flex w-fit gap-1 border-b">
@@ -92,15 +92,15 @@ export default function AgentProvisioningPage() {
 
     {view === "compute" ? <ProcessingAdminPage embedded /> : <>
     {created ? <ProvisioningSteps created={created} copied={copied} copyError={copyError} onCopy={copyValue} onClose={resetForm} /> : createOpen ? <Card>
-      <CardHeader><CardTitle>Add a computer</CardTitle><CardDescription>Choose Watcher for instrument data intake or Processor for analysis work.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Add a computer</CardTitle><CardDescription>Choose Acquisition agent for instrument data intake or Processor for analysis work.</CardDescription></CardHeader>
       <CardContent className="grid gap-4">
         <div className="grid gap-3 md:grid-cols-2">
-          <label className="grid gap-1 text-sm font-medium">Computer type<select className="h-10 rounded-md border border-input bg-background px-3" value={role} onChange={(event) => setRole(event.target.value as "watcher" | "processor")}><option value="watcher">Watcher · instrument data intake</option><option value="processor">Processor · analysis compute</option></select></label>
-          <label className="grid gap-1 text-sm font-medium">Computer name<Input value={name} onChange={(event) => setName(event.target.value)} placeholder={role === "watcher" ? "ms-acquisition-01" : "diann-wsl-01"} autoComplete="off" /></label>
+          <label className="grid gap-1 text-sm font-medium">Computer type<select className="h-10 rounded-md border border-input bg-background px-3" value={role} onChange={(event) => setRole(event.target.value as "acquisition_agent" | "processor")}><option value="acquisition_agent">Acquisition agent · instrument data intake</option><option value="processor">Processor · analysis compute</option></select></label>
+          <label className="grid gap-1 text-sm font-medium">Computer name<Input value={name} onChange={(event) => setName(event.target.value)} placeholder={role === "acquisition_agent" ? "ms-acquisition-01" : "diann-wsl-01"} autoComplete="off" /></label>
           <label className="grid gap-1 text-sm font-medium md:col-span-2">MSConnect server API address<Input value={apiUrl} onChange={(event) => setApiUrl(event.target.value)} placeholder="https://msconnect.example.org/api" autoComplete="url" /><span className="text-xs font-normal text-muted-foreground">Defaults to this page’s address. Override it when the node needs a different reachable address, such as http://10.55.69.67:8083/api.</span></label>
-          {role === "watcher" ? <>
-            <label className="grid gap-1 text-sm font-medium">Assigned MS instrument<select className="h-10 rounded-md border border-input bg-background px-3" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value="">Select an instrument</option>{instruments.map((item) => <option key={item.id} value={item.id}>{item.nickname} · {item.manufacturer} {item.model}</option>)}</select></label>
-            <p className="text-sm text-muted-foreground">Acquisition folders are configured per completed worklist. The watcher receives each folder from the server.</p>
+          {role === "acquisition_agent" ? <>
+            <label className="grid gap-1 text-sm font-medium">Mass spectrometer assigned to this computer<select className="h-10 rounded-md border border-input bg-background px-3" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value="">Select a mass spectrometer</option>{instruments.map((item) => <option key={item.id} value={item.id}>{item.nickname} · {item.manufacturer} {item.model}</option>)}</select></label>
+            <p className="text-sm text-muted-foreground">The acquisition agent only needs its fixed MS assignment. Select the LC setup and method on each project or worklist; those details are saved with the acquisition metadata.</p>
           </> : <>
             <p className="text-sm text-muted-foreground md:col-span-2">Choose Docker for the pinned container. Choose Native WSL2 to use DiaNN installations already on the Windows computer. Both modes read inputs and write results through server shares mounted inside WSL.</p>
             <label className="grid gap-1 text-sm font-medium">Processor runtime<select className="h-10 rounded-md border border-input bg-background px-3" value={processorRuntime} onChange={(event) => setProcessorRuntime(event.target.value as "docker" | "host")}><option value="docker">Docker Desktop · DiaNN 2.7.0</option><option value="host">Native WSL2 · Windows DiaNN installs</option></select></label>
@@ -122,7 +122,7 @@ export default function AgentProvisioningPage() {
           </>}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button disabled={!name.trim() || (role === "watcher" && !instrumentId) || (role === "processor" && processorRuntime === "host" && !sambaServer.trim()) || createMutation.isPending} onClick={() => createMutation.mutate()}><KeyRound className="h-4 w-4" />{createMutation.isPending ? "Creating…" : "Create node and key"}</Button>
+          <Button disabled={!name.trim() || (role === "acquisition_agent" && !instrumentId) || (role === "processor" && processorRuntime === "host" && !sambaServer.trim()) || createMutation.isPending} onClick={() => createMutation.mutate()}><KeyRound className="h-4 w-4" />{createMutation.isPending ? "Creating…" : "Create node and key"}</Button>
           <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>Cancel</Button>
           <span className="text-xs text-muted-foreground">The new key is shown once. Copy it into the target computer’s local environment.</span>
         </div>
@@ -131,11 +131,11 @@ export default function AgentProvisioningPage() {
     </Card> : null}
 
     {!created && !createOpen ? <Card>
-      <CardHeader><CardTitle>Registered computers</CardTitle><CardDescription>Provisioning status and latest check-in for each Watcher and Processor.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Registered computers</CardTitle><CardDescription>Provisioning status and latest check-in for each acquisition agent and processor.</CardDescription></CardHeader>
       <CardContent className="grid gap-5">
         {agentsQuery.isError ? <p role="alert" className="text-sm text-destructive">Could not load registered computers: {agentsQuery.error.message}</p> : null}
         {deleteMutation.error instanceof Error ? <p role="alert" className="text-sm text-destructive">Could not delete node: {deleteMutation.error.message}</p> : null}
-        <AgentList title="Watchers" icon="watcher" agents={agentsQuery.data?.watchers ?? []} busy={deleteMutation.isPending} onDelete={(agent) => { if (window.confirm(`Delete ${agent.name}? Its registered routes will also be removed.`)) deleteMutation.mutate({ role: "watcher", id: agent.id }); }} />
+        <AgentList title="Acquisition agents" icon="acquisition_agent" agents={agentsQuery.data?.acquisition_agents ?? agentsQuery.data?.watchers ?? []} busy={deleteMutation.isPending} onDelete={(agent) => { if (window.confirm(`Delete ${agent.name}? Its registered routes will also be removed.`)) deleteMutation.mutate({ role: "acquisition_agent", id: agent.id }); }} />
         <AgentList title="Processors" icon="processor" agents={agentsQuery.data?.processors ?? []} busy={deleteMutation.isPending} onDelete={(agent) => { if (window.confirm(`Delete ${agent.name}? Its node record and event history will be removed.`)) deleteMutation.mutate({ role: "processor", id: agent.id }); }} />
       </CardContent>
     </Card> : null}
@@ -152,7 +152,7 @@ function ProvisioningSteps({ created, copied, copyError, onCopy, onClose }: { cr
       ? isNativeDiann
         ? "On the Processor computer, open Ubuntu (WSL2). Copy the setup block below into the terminal. It configures the Samba mounts, installs Nextflow and the MSConnect agent, then securely prompts for the SMB password and one-time processor key. It reports DiaNN versions to this server and installs verified 2.7.0 Academia if none is found."
         : "On the Processor computer, open Ubuntu (WSL2). Copy the Bash block below and paste it into the terminal. When it asks for the key, copy the key from this page, paste it into the terminal, and press Enter. The script checks the connection and starts the Processor."
-      : "On the mass spectrometer acquisition computer, open PowerShell. Copy the PowerShell block below and paste it into the window. When it asks for the key, copy the key from this page, paste it into PowerShell, and press Enter. The script checks the connection and starts the Watcher."}</CardDescription></CardHeader>
+      : "On the mass spectrometer acquisition computer, open PowerShell. Copy the PowerShell block below and paste it into the window. When it asks for the key, copy the key from this page, paste it into PowerShell, and press Enter. The script checks the connection and starts the acquisition agent."}</CardDescription></CardHeader>
     <CardContent className="grid gap-4">
       <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
         <div className="min-w-0"><div className="text-xs font-bold uppercase text-muted-foreground">One-time node key</div><code className="mt-1 block break-all rounded-md bg-muted p-3 text-sm">{created.token}</code></div>
@@ -162,7 +162,7 @@ function ProvisioningSteps({ created, copied, copyError, onCopy, onClose }: { cr
       {isNativeDiann ? <SambaMountWalkthrough samba={created.instructions.samba} /> : null}
       <InstructionBlock title={commandTitle} value={created.instructions.install_and_check} copied={copied === "setup"} onCopy={() => onCopy(created.instructions.install_and_check, "setup")} />
       {copyError ? <p role="alert" aria-live="assertive" className="text-sm text-destructive">{copyError}</p> : null}
-      <div className="rounded-md border bg-secondary/20 p-3 text-sm text-muted-foreground">{isNativeDiann ? "The key is active now. The setup block saves the Samba mounts and reports installed DiaNN versions. Add approved WSL executable paths to the shared version catalog before starting the hidden processor task." : "The key is active now. The setup block runs a connection check automatically; keep the Watcher PowerShell window open, or wait for the Processor setup to report that its service started."}</div>
+      <div className="rounded-md border bg-secondary/20 p-3 text-sm text-muted-foreground">{isNativeDiann ? "The key is active now. The setup block saves the Samba mounts and reports installed DiaNN versions. Add approved WSL executable paths to the shared version catalog before starting the hidden processor task." : "The key is active now. The setup block runs a connection check automatically; keep the acquisition agent PowerShell window open, or wait for the Processor setup to report that its service started."}</div>
       <Button variant="secondary" className="w-fit" onClick={onClose}>Return to Nodes & compute</Button>
     </CardContent>
   </Card>;
@@ -195,8 +195,8 @@ function SambaMountWalkthrough({ samba }: { samba: NonNullable<AgentProvisioning
   </details>;
 }
 
-function AgentList({ title, agents, icon, busy, onDelete }: { title: string; agents: ProvisionedAgent[]; icon: "watcher" | "processor"; busy: boolean; onDelete: (agent: ProvisionedAgent) => void }) {
-  return <section className="grid gap-2"><h3 className="text-sm font-semibold">{title}</h3>{agents.length ? agents.map((agent) => <div key={`${icon}-${agent.id}`} className="grid min-w-0 gap-2 border-t py-2 sm:grid-cols-[minmax(0,1fr)_130px_180px_auto] sm:items-center"><div className="min-w-0"><div className="break-words font-medium">{agent.name}</div><div className="text-xs text-muted-foreground">{agent.node_type || (agent.active ? "Watcher active" : "Watcher inactive")}</div></div><span className={agent.provisioning_status === "ready" ? "text-sm font-medium text-success" : "text-sm font-medium text-warning"}>{agent.provisioning_status === "ready" ? "Ready" : "Setup pending"}</span><span className="text-xs text-muted-foreground">Last seen {formatAgentDate(agent.last_seen_at || agent.last_heartbeat_at)}</span><Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => onDelete(agent)}><Trash2 className="h-3.5 w-3.5" />Delete</Button></div>) : <div className="border border-dashed p-3 text-sm text-muted-foreground">No {title.toLowerCase()} registered.</div>}</section>;
+function AgentList({ title, agents, icon, busy, onDelete }: { title: string; agents: ProvisionedAgent[]; icon: "acquisition_agent" | "processor"; busy: boolean; onDelete: (agent: ProvisionedAgent) => void }) {
+  return <section className="grid gap-2"><h3 className="text-sm font-semibold">{title}</h3>{agents.length ? agents.map((agent) => <div key={`${icon}-${agent.id}`} className="grid min-w-0 gap-2 border-t py-2 sm:grid-cols-[minmax(0,1fr)_130px_180px_auto] sm:items-center"><div className="min-w-0"><div className="break-words font-medium">{agent.name}</div><div className="text-xs text-muted-foreground">{agent.node_type || (agent.active ? "Acquisition agent active" : "Acquisition agent inactive")}</div></div><span className={agent.provisioning_status === "ready" ? "text-sm font-medium text-success" : "text-sm font-medium text-warning"}>{agent.provisioning_status === "ready" ? "Ready" : "Setup pending"}</span><span className="text-xs text-muted-foreground">Last seen {formatAgentDate(agent.last_seen_at || agent.last_heartbeat_at)}</span><Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => onDelete(agent)}><Trash2 className="h-3.5 w-3.5" />Delete</Button></div>) : <div className="border border-dashed p-3 text-sm text-muted-foreground">No {title.toLowerCase()} registered.</div>}</section>;
 }
 
 function formatAgentDate(value?: string | null) {

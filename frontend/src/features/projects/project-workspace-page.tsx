@@ -32,6 +32,7 @@ import {
   fetchAcquisitionRoutes,
   fetchProjectDiannPreflight,
   fetchFindingsWorkspace,
+  fetchQcStandards,
   fetchProcessingJobs,
   fetchRawFiles,
   indexFindingsWorkspace,
@@ -42,6 +43,7 @@ import {
   rerunLatestDiannBatch,
   reanalyzeProject,
   fetchAnalysisBatches,
+  updateProjectDiannSettings,
   resolveFileMatchException,
   queryKeys,
   updateRun,
@@ -114,7 +116,9 @@ export default function ProjectWorkspacePage() {
   const [analysisOrganism, setAnalysisOrganism] = useState("metadata");
   const [speclibMode, setSpeclibMode] = useState<"reuse" | "rebuild" | "custom">("reuse");
   const [speclibPath, setSpeclibPath] = useState("");
-  const [advancedSettings, setAdvancedSettings] = useState("{}");
+  const [advancedSettings, setAdvancedSettings] = useState('{\n  "report": "diann-report.parquet",\n  "q_value": 0.005,\n  "matrices": true,\n  "individual_reports": false,\n  "individual_mass_acc": true,\n  "individual_windows": true,\n  "generate_speclib": false,\n  "fasta_search": false,\n  "out_library": ""\n}');
+  const [presetSampleType, setPresetSampleType] = useState("real_sample");
+  const [presetEdited, setPresetEdited] = useState(false);
   const statusParams = isExperimentRoute ? { experiment: experimentId } : undefined;
   const statusQueryKey = queryKeys.projectResearcherStatus(projectId, statusParams);
   const preflightQueryKey = queryKeys.projectDiannPreflight(projectId, statusParams);
@@ -124,6 +128,11 @@ export default function ProjectWorkspacePage() {
     queryFn: () => fetchProjectResearcherStatus(projectId, statusParams),
     enabled: Number.isFinite(projectId),
     refetchInterval: activeSection === "qc" ? 5_000 : 30_000,
+  });
+  const qcStandardsQuery = useQuery({
+    queryKey: queryKeys.qcStandards({ active: "true" }),
+    queryFn: () => fetchQcStandards({ active: "true" }),
+    enabled: activeSection === "qc",
   });
   const preflightQuery = useQuery({
     queryKey: preflightQueryKey,
@@ -141,7 +150,7 @@ export default function ProjectWorkspacePage() {
     queryFn: () => fetchExperiment(experimentId),
     enabled: isExperimentRoute,
   });
-  const watcherRoutesQuery = useQuery({
+  const acquisitionAgentRoutesQuery = useQuery({
     queryKey: queryKeys.acquisitionRoutes({ project: projectId, page: 1, page_size: 100 }),
     queryFn: () => fetchAcquisitionRoutes({ project: projectId, page: 1, page_size: 100 }),
     enabled: Number.isFinite(projectId) && activeSection === "acquisition",
@@ -176,7 +185,7 @@ export default function ProjectWorkspacePage() {
   const experiments = experimentsQuery.data?.results ?? [];
   const runs = useMemo(() => data?.runs ?? [], [data?.runs]);
   const visibleRuns = runs.slice((runPage - 1) * 50, runPage * 50);
-  const hyePairs = useMemo(() => buildHyePairs(runs), [runs]);
+  const qcStandards = qcStandardsQuery.data?.results ?? [];
   const selectedRun = runs.find((row) => row.run.id === selectedRunId) ?? runs[0];
   const readyToProcess = runs.filter((row) => row.raw_file && !row.processing_job);
   const selectedRows = runs.filter((row) => selectedRunIds.includes(row.run.id));
@@ -252,6 +261,19 @@ export default function ProjectWorkspacePage() {
       );
     },
   });
+  const savePresetMutation = useMutation({
+    mutationFn: () => {
+      if (!isExperimentRoute) throw new Error("Open an experiment to save its DIA-NN presets.");
+      const parsed: unknown = JSON.parse(advancedSettings || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("DIA-NN settings must be a JSON object.");
+      return updateProjectDiannSettings(projectId, experimentId, parsed as Record<string, unknown>, presetSampleType);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: preflightQueryKey });
+      setPresetEdited(false);
+      setRerunNotice(`Saved DIA-NN preset for ${presetSampleType.replaceAll("_", " ")}.`);
+    },
+  });
   const reanalyzeMutation = useMutation({
     mutationFn: () => {
       let diannSettings: Record<string, unknown>;
@@ -269,7 +291,8 @@ export default function ProjectWorkspacePage() {
         executor: analysisExecutor,
         ...(isExperimentRoute ? { experiment: experimentId } : {}),
         ...(analysisOrganism === "metadata" ? {} : { organisms: organismOptions[analysisOrganism] }),
-        diann_settings: diannSettings,
+        diann_settings: presetEdited ? diannSettings : {},
+        sample_type: presetSampleType,
         speclib_mode: speclibMode,
         ...(speclibMode === "custom" ? { speclib_path: speclibPath.trim() } : {}),
       });
@@ -517,15 +540,15 @@ export default function ProjectWorkspacePage() {
 
       {activeSection === "acquisition" ? <>
       <Card>
-        <CardHeader><CardTitle>Live project watchers</CardTitle><CardDescription>Only acquisition routes attached to this project are shown. Updates every five seconds.</CardDescription></CardHeader>
+        <CardHeader><CardTitle>Live acquisition agents</CardTitle><CardDescription>Only acquisition routes attached to this project are shown. Updates every five seconds.</CardDescription></CardHeader>
         <CardContent className="grid gap-2">
-          {(watcherRoutesQuery.data?.results ?? []).map((route) => <div key={route.id} className="grid min-w-0 gap-2 rounded-md bg-muted p-3 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-center">
+          {(acquisitionAgentRoutesQuery.data?.results ?? []).map((route) => <div key={route.id} className="grid min-w-0 gap-2 rounded-md bg-muted p-3 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-center">
             <div className="min-w-0"><div className="break-words font-semibold">{route.agent_name} · {route.name}</div><div className="mt-1 break-all text-xs text-muted-foreground">{route.source_prefix || "Project root"} → {route.spool_folder || "Spool root"} · {route.mode}</div><div className="mt-1 text-xs text-muted-foreground">Last agent check-in: {route.agent_last_seen_at ? formatDate(route.agent_last_seen_at) : "Never"}</div></div>
             <StatusBadge status={route.agent_status === "online" ? "complete" : route.agent_status === "stale" ? "warning" : "failed"} />
             <StatusBadge status={route.status} />
           </div>)}
-          {!watcherRoutesQuery.data?.results.length ? <div className="border border-dashed p-4 text-sm text-muted-foreground">{watcherRoutesQuery.isLoading ? "Loading project watcher routes…" : "No watcher routes are assigned to this project yet."}</div> : null}
-          {watcherRoutesQuery.isError ? <div role="alert" className="text-sm text-destructive">Could not load project watcher routes: {watcherRoutesQuery.error.message}</div> : null}
+          {!acquisitionAgentRoutesQuery.data?.results.length ? <div className="border border-dashed p-4 text-sm text-muted-foreground">{acquisitionAgentRoutesQuery.isLoading ? "Loading project acquisition routes…" : "No acquisition routes are assigned to this project yet."}</div> : null}
+          {acquisitionAgentRoutesQuery.isError ? <div role="alert" className="text-sm text-destructive">Could not load project acquisition routes: {acquisitionAgentRoutesQuery.error.message}</div> : null}
         </CardContent>
       </Card>
       <Card id="acquisition" className="scroll-mt-36">
@@ -674,34 +697,20 @@ export default function ProjectWorkspacePage() {
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div><CardTitle>{isExperimentRoute ? "Experiment QC" : "Project QC"}</CardTitle><CardDescription>All planned HYE A/B pairs for this {isExperimentRoute ? "experiment" : "project"}, refreshed every five seconds while this page is open.</CardDescription></div>
+              <div><CardTitle>{isExperimentRoute ? "Experiment QC" : "Project QC"}</CardTitle><CardDescription>Active standard definitions and tagged injections for this {isExperimentRoute ? "experiment" : "project"}.</CardDescription></div>
               <span className="text-xs text-muted-foreground">Updated {statusQuery.dataUpdatedAt ? formatDate(new Date(statusQuery.dataUpdatedAt).toISOString()) : "—"}</span>
             </div>
           </CardHeader>
-          <CardContent className="grid gap-3 md:grid-cols-3 md:items-center">
-            <MetricCard label="Tagged HYE injections" value={runs.filter((row) => row.run.file_role === "hye" || row.run.qc_program === "hye").length} detail="A/B control runs" />
-            <MetricCard label="HYE pairs" value={hyePairs.length} detail="from worklist labels" />
-            <div className="flex flex-wrap gap-2">
-              <Button asChild variant="secondary"><Link to={`/qc/hye?project=${projectId}${isExperimentRoute ? `&experiment=${experimentId}` : ""}`}>Open HYE analysis</Link></Button>
-              <Button asChild variant="secondary"><Link to={`/qc/prtc?project=${projectId}${isExperimentRoute ? `&experiment=${experimentId}` : ""}`}>Open PRTC QC</Link></Button>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>HYE A/B pairs</CardTitle><CardDescription>Pair integrity and acquisition, file, and processor state are shown separately so planned controls are visible before analysis completes.</CardDescription></CardHeader>
-          <CardContent className="grid gap-2">
-            {hyePairs.map((pair) => (
-              <div key={pair.key} className="grid gap-3 rounded-md border p-3 lg:grid-cols-[120px_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-center">
-                <div><div className="font-semibold">{pair.label}</div><div className="text-xs text-muted-foreground">{pair.worklistName || "Worklist"}</div></div>
-                <HyeRunSummary projectId={projectId} label="A" row={pair.a[0]} duplicates={Math.max(0, pair.a.length - 1)} />
-                <HyeRunSummary projectId={projectId} label="B" row={pair.b[0]} duplicates={Math.max(0, pair.b.length - 1)} />
-                <div className="flex flex-wrap gap-1">
-                  {pair.issues.length ? <span className="text-xs font-semibold text-warning">Needs attention</span> : <span className="text-xs font-semibold text-success">Pair structure valid</span>}
-                </div>
-                {pair.issues.length ? <div className="text-xs text-warning lg:col-start-2 lg:col-span-3">{pair.issues.join(" · ")}</div> : null}
-              </div>
-            ))}
-            {!hyePairs.length ? <div className="rounded-md border border-dashed p-5 text-sm text-muted-foreground">No HYE controls are tagged for this experiment yet. HYE A/B rows will appear here as soon as they are included in a worklist.</div> : null}
+          <CardContent className="grid gap-3">
+            {qcStandardsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading QC standards…</p> : null}
+            {qcStandardsQuery.isError ? <p role="alert" className="text-sm text-destructive">{qcStandardsQuery.error.message}</p> : null}
+            {qcStandards.map((standard) => {
+              const count = runs.filter((row) => String(row.run.qc_standard ?? "") === String(standard.id) || row.run.qc_program === standard.code).length;
+              const standardParams = new URLSearchParams({ standard: String(standard.id), project: String(projectId) });
+              if (isExperimentRoute) standardParams.set("experiment", String(experimentId));
+              return <Link key={standard.id} to={`/qc?${standardParams}`} className="rounded-md border p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:border-primary/50"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold">{standard.name} <span className="font-normal text-muted-foreground">v{standard.version}</span></span><span className="text-sm text-muted-foreground">{count} tagged injection{count === 1 ? "" : "s"}</span></div><p className="mt-1 text-xs text-muted-foreground">{standard.application.replaceAll("_", " ")} · {standard.analysis_type.replaceAll("_", " ")}</p></Link>;
+            })}
+            {!qcStandardsQuery.isLoading && !qcStandardsQuery.isError && qcStandards.length === 0 ? <div className="rounded-md border border-dashed p-5 text-sm text-muted-foreground">No QC standards are active. An administrator can add standards from Administration → QC standards.</div> : null}
           </CardContent>
         </Card>
       </section>
@@ -753,11 +762,30 @@ export default function ProjectWorkspacePage() {
             </Button>
           </div>
           {speclibMode === "custom" ? <Input aria-label="Shared spectral library path" placeholder="/shared/reference-assets/spectral_library/project/library.speclib" value={speclibPath} onChange={(event) => setSpeclibPath(event.target.value)} /> : null}
-          <label className="grid gap-1 text-sm font-medium">
-            Advanced DIA-NN settings (JSON)
-            <textarea className="min-h-28 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={advancedSettings} onChange={(event) => setAdvancedSettings(event.target.value)} spellCheck={false} aria-label="Advanced DIA-NN settings JSON" />
-            <span className="font-normal text-muted-foreground">Optional DIA-NN setting names and values, for example {`{"mass_acc":15,"mass_acc_ms1":10,"extra_options":["--peak-window","0.7"]}`}. Put each command token in its own array item. Each queued rerun stores its own settings and reference snapshot.</span>
-          </label>
+          <div className="grid gap-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <label className="grid min-w-56 gap-1 text-sm font-medium">Preset applies to
+                <Select value={presetSampleType} onValueChange={(value) => {
+                  setPresetSampleType(value);
+                  setPresetEdited(false);
+                  const saved = preflightQuery.data?.sample_type_presets?.[value];
+                  if (saved) setAdvancedSettings(JSON.stringify(saved, null, 2));
+                  else setAdvancedSettings('{\n  "report": "diann-report.parquet",\n  "q_value": 0.005,\n  "matrices": true,\n  "individual_reports": false,\n  "individual_mass_acc": true,\n  "individual_windows": true,\n  "generate_speclib": false,\n  "fasta_search": false,\n  "out_library": ""\n}');
+                }}>
+                  <SelectTrigger aria-label="Preset sample type"><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="real_sample">Real samples</SelectItem><SelectItem value="qc_hye">QC / HYE</SelectItem><SelectItem value="blank">Blanks</SelectItem><SelectItem value="library">Library runs</SelectItem>
+                  </SelectContent>
+                </Select>
+              </label>
+              <Button variant="secondary" disabled={!isOperator || !isExperimentRoute || savePresetMutation.isPending} onClick={() => savePresetMutation.mutate()}><Save className="h-4 w-4" />{savePresetMutation.isPending ? "Saving preset…" : "Save project preset"}</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">Recommended DIA-NN settings are the starting point. Edit analytical options below; compute threads and temporary storage are assigned by the selected processing node.</p>
+            <label className="grid gap-1 text-sm font-medium">Analytical settings (JSON)
+              <textarea className="min-h-36 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={advancedSettings} onChange={(event) => { setAdvancedSettings(event.target.value); setPresetEdited(true); }} spellCheck={false} aria-label="DIA-NN analytical settings JSON" />
+              <span className="font-normal text-muted-foreground">Use DIA-NN setting names and values, for example {`{"mass_acc":15,"mass_acc_ms1":10,"extra_options":["--peak-window","0.7"]}`}. Performance tags are hidden and controlled by the processing node.</span>
+            </label>
+            {savePresetMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{savePresetMutation.error.message}</div> : null}
+          </div>
           {rerunNotice ? <div role="status" className="rounded-md bg-success/10 px-4 py-3 text-sm text-success">{rerunNotice}</div> : null}
           {reanalyzeMutation.error instanceof Error ? <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{reanalyzeMutation.error.message}</div> : null}
           <div className="divide-y rounded-md border">
@@ -809,6 +837,13 @@ export default function ProjectWorkspacePage() {
 
       {activeSection === "worklists" ? <>
       {rerunNotice ? <div className="rounded-md bg-success/10 px-4 py-3 text-sm text-success">{rerunNotice}</div> : null}
+      <Card>
+        <CardHeader><CardTitle>DIA-NN setup review</CardTitle><CardDescription>Check organism, reference availability, and sample-type presets before analysis. This review is advisory; acquisition and worklist use can continue.</CardDescription></CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 text-sm">
+          <div className="grid gap-1"><span>Organisms: {(preflightQuery.data?.organisms ?? []).join(" + ") || "Not set"}</span><span className="text-muted-foreground">DIA-NN {preflightQuery.data?.diann_version || "version not configured"} · {preflightQuery.data?.is_valid ? "preflight valid" : "settings may need review"}</span></div>
+          <Button asChild variant="secondary"><Link to={`/projects/${projectId}/${isExperimentRoute ? `experiments/${experimentId}/` : ""}analysis`}>Review DIA-NN presets</Link></Button>
+        </CardContent>
+      </Card>
       <Card id="worklists" className="scroll-mt-36">
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1109,53 +1144,6 @@ function Pager({ page, count, onPage, pageSize = 25 }: { page: number; count: nu
   return <div className="flex items-center gap-1 text-xs text-muted-foreground"><Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</Button><span>{page} / {lastPage}</span><Button size="sm" variant="ghost" disabled={page >= lastPage} onClick={() => onPage(page + 1)}>Next</Button></div>;
 }
 
-type HyePairGroup = {
-  key: string;
-  label: string;
-  worklistName: string;
-  a: ProjectResearcherRun[];
-  b: ProjectResearcherRun[];
-  other: ProjectResearcherRun[];
-  issues: string[];
-};
-
-function buildHyePairs(rows: ProjectResearcherRun[]): HyePairGroup[] {
-  const groups = new Map<string, HyePairGroup>();
-  rows.filter((row) => row.run.file_role === "hye" || row.run.qc_program === "hye" || row.run.hye_pair_label.trim()).forEach((row) => {
-    const label = row.run.hye_pair_label.trim() || ("Unlabeled - " + row.run.run_name);
-    const key = row.worklist_name + "::" + label;
-    const pair = groups.get(key) ?? { key, label, worklistName: row.worklist_name, a: [], b: [], other: [], issues: [] };
-    const sampleName = row.sample.name.toUpperCase();
-    const mix = String(row.sample.metadata?.mix ?? "").toUpperCase();
-    if (mix === "A" || /HYE[-_ ]?A/.test(sampleName)) pair.a.push(row);
-    else if (mix === "B" || /HYE[-_ ]?B/.test(sampleName)) pair.b.push(row);
-    else pair.other.push(row);
-    groups.set(key, pair);
-  });
-  return [...groups.values()].map((pair) => {
-    if (!pair.a.length) pair.issues.push("Missing HYE-A");
-    if (!pair.b.length) pair.issues.push("Missing HYE-B");
-    if (pair.a.length > 1) pair.issues.push("Duplicate HYE-A (" + pair.a.length + ")");
-    if (pair.b.length > 1) pair.issues.push("Duplicate HYE-B (" + pair.b.length + ")");
-    if (pair.other.length) pair.issues.push(pair.other.length + " invalid member" + (pair.other.length === 1 ? "" : "s"));
-    if (pair.label.startsWith("Unlabeled - ")) pair.issues.push("Pair label missing");
-    return pair;
-  }).sort((left, right) => left.label.localeCompare(right.label, undefined, { numeric: true }));
-}
-
-function HyeRunSummary({ projectId, label, row, duplicates }: { projectId: number; label: "A" | "B"; row?: ProjectResearcherRun; duplicates: number }) {
-  if (!row) return <div className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">HYE-{label} is not in this worklist</div>;
-  const fileState = row.raw_file ? "File " + row.raw_file.status : "Waiting for raw file";
-  const processorState = row.processing_job?.node_name || (row.processing_job ? "Processor assigned" : "Not queued");
-  return (
-    <div className="min-w-0 rounded-md bg-muted px-3 py-2">
-      <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold text-muted-foreground">HYE-{label}</span><StatusBadge status={row.run.status} />{row.processing_job ? <StatusBadge status={row.processing_job.status} /> : null}</div>
-      <Link className="mt-1 block truncate text-sm font-medium text-primary underline decoration-dotted underline-offset-4" title={row.raw_file?.filename || row.run.expected_filename} to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.raw_file?.filename || row.run.expected_filename || row.run.run_name}</Link>
-      <div className="mt-1 text-xs text-muted-foreground">{fileState} / {processorState}{duplicates > 0 ? " / " + (duplicates + 1) + " entries" : ""}</div>
-    </div>
-  );
-}
-
 function LifecycleStage({ title, number, description, children }: { title: string; number: string; description: string; children: ReactNode }) {
   return <Card className="min-w-0">
     <CardHeader className="pb-3">
@@ -1271,7 +1259,7 @@ function RunDetail({
               formatBytes(row.raw_file.size_bytes)
             ) : (
               isOperator ? (
-                <Link className="font-medium text-primary" to={`/watcher?project=${projectId}&run=${row.run.id}`}>
+                <Link className="font-medium text-primary" to={`/acquisition-agent?project=${projectId}&run=${row.run.id}`}>
                   Stream for this run
                 </Link>
               ) : (
@@ -1441,6 +1429,11 @@ function WorklistPreview({
   rows: WorklistImportRow[];
   onRowChange: (index: number, update: (row: WorklistImportRow) => WorklistImportRow) => void;
 }) {
+  const qcStandardsQuery = useQuery({
+    queryKey: queryKeys.qcStandards({ active: "true" }),
+    queryFn: () => fetchQcStandards({ active: "true" }),
+  });
+  const qcStandards = qcStandardsQuery.data?.results ?? [];
   if (!rows.length) {
     return <div className="rounded-md bg-muted p-4 text-sm text-muted-foreground">No rows parsed yet. Expected columns include sample, run, filename, role, condition, well, and position.</div>;
   }
@@ -1462,6 +1455,8 @@ function WorklistPreview({
           {rows.map((row, rowIndex) => {
             const metadata = row.metadata ?? {};
             const roleNeedsSelection = Boolean(metadata.role_tagging_required) && metadata.role_confirmed !== true;
+            const rowStandard = qcStandards.find((standard) => String(standard.id) === String(row.qc_standard))
+              ?? qcStandards.find((standard) => standard.code === row.qc_program);
             const updateMetadata = (key: string, value: string) => onRowChange(rowIndex, (current) => ({
               ...current,
               ...(key === "notes" ? { notes: value } : {}),
@@ -1473,22 +1468,43 @@ function WorklistPreview({
               <td className="px-3 py-2">{row.run_name || "-"}</td>
               <td className="px-3 py-2">
                 <Input className="w-40" aria-label={`Sample name for ${row.expected_filename}`} value={row.sample_name} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, sample_name: event.target.value }))} />
-                {row.file_role === "hye" ? <Input className="mt-1 w-40" aria-label={`HYE pair label for ${row.expected_filename}`} placeholder="HYE pair label" value={row.hye_pair_label ?? ""} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, hye_pair_label: event.target.value }))} /> : null}
+                {rowStandard?.analysis_type === "hye_ratio" || row.qc_program === "hye" ? <Input className="mt-1 w-40" aria-label={`HYE pair label for ${row.expected_filename}`} placeholder="HYE pair label" value={row.hye_pair_label ?? ""} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, hye_pair_label: event.target.value }))} /> : null}
               </td>
               <td className="max-w-[260px] break-all px-3 py-2">{row.expected_filename}</td>
               <td className="px-3 py-2">
                 <Select
-                  value={roleNeedsSelection ? "" : row.file_role}
+                  value={roleNeedsSelection ? "" : ["hye", "prtc", "pq500"].includes(row.file_role) ? "qc" : row.file_role}
                   onValueChange={(value) => onRowChange(rowIndex, (current) => ({
                     ...current,
                     file_role: value as WorklistImportRow["file_role"],
-                    qc_program: value === "hye" ? "hye" : value === "prtc" ? "prtc" : "",
+                    qc_program: "",
+                    qc_standard: null,
                     metadata: { ...current.metadata, role_confirmed: true },
                   }))}
                 >
                   <SelectTrigger aria-label={`Sample role for ${row.expected_filename}`} className="w-36"><SelectValue placeholder="Choose role" /></SelectTrigger>
-                  <SelectContent>{roleOptions.map((role) => <SelectItem key={role} value={role}>{role.replaceAll("_", " ")}</SelectItem>)}</SelectContent>
+                  <SelectContent>{roleOptions.filter((role) => !["hye", "prtc", "pq500"].includes(role)).map((role) => <SelectItem key={role} value={role}>{role.replaceAll("_", " ")}</SelectItem>)}</SelectContent>
                 </Select>
+                {row.file_role === "qc" || ["hye", "prtc", "pq500"].includes(row.file_role) ? (
+                  <Select
+                    value={String(row.qc_standard ?? qcStandards.find((standard) => standard.code === row.qc_program)?.id ?? "none")}
+                    onValueChange={(value) => {
+                      const standard = qcStandards.find((item) => String(item.id) === value);
+                      onRowChange(rowIndex, (current) => ({
+                        ...current,
+                        qc_standard: standard?.id ?? null,
+                        qc_program: standard?.code === "hye" || standard?.code === "prtc" || standard?.code === "pq500" ? standard.code : "",
+                        file_role: "qc",
+                      }));
+                    }}
+                  >
+                    <SelectTrigger aria-label={`QC standard for ${row.expected_filename}`} className="mt-1 w-48"><SelectValue placeholder="Choose QC standard" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">Choose QC standard</SelectItem>
+                      {qcStandards.map((standard) => <SelectItem key={standard.id} value={String(standard.id)}>{standard.name} v{standard.version}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                ) : null}
               </td>
               <td className="px-3 py-2"><Input className="w-32" aria-label={`Condition for ${row.expected_filename}`} value={row.condition ?? ""} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, condition: event.target.value }))} /></td>
               <td className="min-w-[380px] px-3 py-2">
@@ -1520,6 +1536,7 @@ function WorklistPreview({
 function worklistRowsForImport(rows: WorklistImportRow[]) {
   return rows.map((row) => ({
     ...row,
+    file_role: ["hye", "prtc", "pq500"].includes(row.file_role) ? "qc" as const : row.file_role,
     metadata: Object.fromEntries(Object.entries(row.metadata ?? {}).filter(([key]) => !["role_tagging_required", "role_confirmed"].includes(key))),
   }));
 }
@@ -1591,7 +1608,7 @@ function ProjectSharingDialog({ projectId, open, onOpenChange }: { projectId: nu
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-w-xl">
-      <DialogHeader><DialogTitle>Project access</DialogTitle><DialogDescription>Shared users can view project data and live project watchers. They cannot edit worklists, runs, or project settings. Only active members of this project’s lab are eligible.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>Project access</DialogTitle><DialogDescription>Shared users can view project data and live acquisition agents. They cannot edit worklists, runs, or project settings. Only active members of this project’s lab are eligible.</DialogDescription></DialogHeader>
       <div className="grid gap-3">
         <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
           <label className="grid gap-1 text-sm font-semibold" htmlFor="project-share-user">Add a lab member

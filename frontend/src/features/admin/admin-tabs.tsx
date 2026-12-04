@@ -5,6 +5,8 @@ const sections = [
   { to: "/admin/setup", label: "Users & labs" },
   { to: "/admin/lc-ms", label: "LC-MS setups" },
   { to: "/admin/settings", label: "Global settings" },
+  { to: "/admin/storage", label: "Storage & archives" },
+  { to: "/admin/qc-standards", label: "QC standards" },
   { to: "/admin/nodes", label: "Nodes & compute" },
   { to: "/admin/assistant", label: "AI assistant" },
 ];

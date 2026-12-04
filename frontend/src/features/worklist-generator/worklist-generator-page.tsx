@@ -318,7 +318,7 @@ export default function WorklistGeneratorPage() {
           <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2 xl:col-span-3">
             LC-MS acquisition output folder
             <Input required value={acquisitionOutputPath} onChange={(event) => setAcquisitionOutputPath(event.target.value)} placeholder="e.g. D:\\InstrumentData\\Project\\Acquisition 1" />
-            <span className="text-xs font-normal text-muted-foreground">Enter the folder the instrument software will write this worklist’s files to. The assigned watcher reads this path from the server.</span>
+            <span className="text-xs font-normal text-muted-foreground">Enter the folder the instrument software will write this worklist’s files to. The assigned acquisition agent reads this path from the server.</span>
           </label>
           {isNewExperiment ? (
             <label className="grid min-w-0 gap-1 text-sm font-semibold">
@@ -327,12 +327,12 @@ export default function WorklistGeneratorPage() {
             </label>
           ) : null}
           <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2 xl:col-span-2">
-            LC-MS setup
+            LC-MS setup and method for this acquisition
             <Select value={configurationId} onValueChange={setConfigurationId} disabled={!configurations.length}>
               <SelectTrigger><SelectValue placeholder="No active LC-MS setup available" /></SelectTrigger>
-              <SelectContent>{configurations.map((configuration) => <SelectItem key={configuration.id} value={String(configuration.id)}>{configuration.name}{configuration.method_name ? ` · ${configuration.method_name}` : ""}</SelectItem>)}</SelectContent>
+              <SelectContent>{configurations.map((configuration) => <SelectItem key={configuration.id} value={String(configuration.id)}>{configuration.name}{configuration.lc_instrument_name ? ` · LC: ${configuration.lc_instrument_name}` : ""}{configuration.method_name ? ` · ${configuration.method_name}` : ""}</SelectItem>)}</SelectContent>
             </Select>
-            {!configurations.length ? <span className="text-xs font-normal text-muted-foreground">Ask a facility manager to add an active LC-MS setup for this project’s facility.</span> : null}
+            {!configurations.length ? <span className="text-xs font-normal text-muted-foreground">Ask an administrator to add an active LC-MS setup for this project’s facility.</span> : <span className="text-xs font-normal text-muted-foreground">This selection is recorded with the acquisition. The acquisition agent remains assigned to its MS computer.</span>}
           </label>
         </CardContent>
       </Card>

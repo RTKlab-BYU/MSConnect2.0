@@ -39,8 +39,8 @@ const controlLabels: Record<(typeof controlOptions)[number], string> = {
 
 export default function ProcessingAdminPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams] = useSearchParams();
-  const nodeSection = searchParams.get("type") === "watcher" ? "watcher" : "processor";
-  const isWatcher = nodeSection === "watcher";
+  const nodeSection = ["acquisition_agent", "watcher"].includes(searchParams.get("type") ?? "") ? "acquisition_agent" : "processor";
+  const isAcquisitionAgent = nodeSection === "acquisition_agent";
   const [typeFilter, setTypeFilter] = useState("all");
   const nodesQuery = useQuery({
     queryKey: queryKeys.processingNodes({ page: 1, page_size: 500 }),
@@ -51,13 +51,13 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
   const jobsQuery = useQuery({
     queryKey: queryKeys.processingJobsOverview({ active: true }),
     queryFn: () => fetchProcessingJobsOverview({ active: true }),
-    enabled: !isWatcher,
+    enabled: !isAcquisitionAgent,
     refetchInterval: 10_000,
   });
   const activeJobsQuery = useQuery({
     queryKey: queryKeys.processingJobs({ active: true, page: 1, page_size: 500 }),
     queryFn: () => fetchProcessingJobs({ active: true, page: 1, page_size: 500 }),
-    enabled: !isWatcher,
+    enabled: !isAcquisitionAgent,
     refetchInterval: 10_000,
   });
   const controlMutation = useMutation({
@@ -74,12 +74,12 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
     onSuccess: refreshNodes,
   });
   const diagnosticsMutation = useMutation({
-    mutationFn: (node: ProcessingNode) => runProcessingNodeDiagnostics(node.id, node.node_type.toLowerCase() === "watcher" ? ["api", "storage"] : ["api", "storage", "engine"]),
+    mutationFn: (node: ProcessingNode) => runProcessingNodeDiagnostics(node.id, ["watcher", "acquisition_agent"].includes(node.node_type.toLowerCase()) ? ["api", "storage"] : ["api", "storage", "engine"]),
     onSuccess: refreshNodes,
   });
 
-  const nodes = (nodesQuery.data?.results ?? []).filter((node) => (node.node_type.toLowerCase() === "watcher") === isWatcher);
-  const visibleNodes = nodes.filter((node) => isWatcher || typeFilter === "all" || node.node_type === typeFilter);
+  const nodes = (nodesQuery.data?.results ?? []).filter((node) => (["watcher", "acquisition_agent"].includes(node.node_type.toLowerCase())) === isAcquisitionAgent);
+  const visibleNodes = nodes.filter((node) => isAcquisitionAgent || typeFilter === "all" || node.node_type === typeFilter);
   const engines = summarizeEngines(nodes);
   const redNodes = nodes.filter((node) => node.health === "red").length;
   const yellowNodes = nodes.filter((node) => node.health === "yellow").length;
@@ -88,12 +88,12 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
 
   return (
     <div className="grid gap-4">
-      {!embedded ? <Breadcrumbs items={[{ label: "Administration", href: "/admin" }, { label: "Nodes & compute" }, { label: isWatcher ? "Watchers" : "Processors" }]} /> : null}
+      {!embedded ? <Breadcrumbs items={[{ label: "Administration", href: "/admin" }, { label: "Nodes & compute" }, { label: isAcquisitionAgent ? "Acquisition agents" : "Processors" }]} /> : null}
 
       {!embedded ? <PageHero
         eyebrow="Admin control"
-        title={isWatcher ? "Watcher administration" : "Processor administration"}
-        description={isWatcher ? "Instrument data watchers: heartbeat, file discovery, and upload service health." : "Analysis processors: engine health, Slurm/cloud execution readiness, shared storage, diagnostics, and control requests."}
+        title={isAcquisitionAgent ? "Acquisition agent administration" : "Processor administration"}
+        description={isAcquisitionAgent ? "Instrument acquisition agents: heartbeat, file discovery, and upload service health." : "Analysis processors: engine health, Slurm/cloud execution readiness, shared storage, diagnostics, and control requests."}
         actions={
           <>
             <Button variant="secondary" onClick={refreshNodes}>
@@ -108,25 +108,25 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
       {!embedded ? <AdminTabs /> : null}
 
       <nav aria-label="Node administration sections" className="flex w-fit gap-1 rounded-md border p-1">
-        <NavLink to="/admin/nodes?view=compute&type=processor" aria-current={!isWatcher ? "page" : undefined} className={`rounded-sm px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${!isWatcher ? "bg-secondary font-semibold text-foreground" : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"}`}>Processors</NavLink>
-        <NavLink to="/admin/nodes?view=compute&type=watcher" aria-current={isWatcher ? "page" : undefined} className={`rounded-sm px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isWatcher ? "bg-secondary font-semibold text-foreground" : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"}`}>Watchers</NavLink>
+        <NavLink to="/admin/nodes?view=compute&type=processor" aria-current={!isAcquisitionAgent ? "page" : undefined} className={`rounded-sm px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${!isAcquisitionAgent ? "bg-secondary font-semibold text-foreground" : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"}`}>Processors</NavLink>
+        <NavLink to="/admin/nodes?view=compute&type=acquisition_agent" aria-current={isAcquisitionAgent ? "page" : undefined} className={`rounded-sm px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isAcquisitionAgent ? "bg-secondary font-semibold text-foreground" : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"}`}>Acquisition agents</NavLink>
       </nav>
 
-      <section className={`grid gap-3 sm:grid-cols-2 ${isWatcher ? "xl:grid-cols-4" : "xl:grid-cols-6"}`}>
-        <MetricCard label={isWatcher ? "Watchers" : "Processors"} value={nodes.length} detail="registered in this instance" />
+      <section className={`grid gap-3 sm:grid-cols-2 ${isAcquisitionAgent ? "xl:grid-cols-4" : "xl:grid-cols-6"}`}>
+        <MetricCard label={isAcquisitionAgent ? "Acquisition agents" : "Processors"} value={nodes.length} detail="registered in this instance" />
         <MetricCard label="Online" value={greenNodes} detail="heartbeat ≤ 75 seconds" />
         <MetricCard label="Delayed" value={yellowNodes} detail="heartbeat 76–180 seconds" />
         <MetricCard label="Offline / error" value={redNodes} detail="no heartbeat, >180s, offline, or error" />
-        {!isWatcher ? <MetricCard label="Active Jobs" value={jobsQuery.data?.active ?? "-"} detail="assigned / running / retrying" /> : null}
-        {!isWatcher ? <MetricCard label="Failed Jobs" value={jobsQuery.data?.failed ?? "-"} detail="needs operator review" /> : null}
+        {!isAcquisitionAgent ? <MetricCard label="Active Jobs" value={jobsQuery.data?.active ?? "-"} detail="assigned / running / retrying" /> : null}
+        {!isAcquisitionAgent ? <MetricCard label="Failed Jobs" value={jobsQuery.data?.failed ?? "-"} detail="needs operator review" /> : null}
       </section>
 
-      {!isWatcher ? <Card>
+      {!isAcquisitionAgent ? <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle>Processor engines</CardTitle>
-              <CardDescription>Only processing workers are included here; acquisition watcher health is under the Watchers tab.</CardDescription>
+              <CardDescription>Only processing workers are included here; acquisition agent health is under the Acquisition agents tab.</CardDescription>
             </div>
             <Select value={typeFilter} onValueChange={setTypeFilter}>
               <SelectTrigger className="w-56">
@@ -156,11 +156,11 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
           {!engines.length ? <div className="rounded-md bg-muted p-4 text-sm text-muted-foreground">No processor nodes have reported yet.</div> : null}
         </CardContent>
       </Card> : <Card>
-        <CardHeader><CardTitle>Watcher responsibilities</CardTitle><CardDescription>Watchers discover new acquisition files and register them against expected project runs. They do not appear in processor health or engine-load summaries.</CardDescription></CardHeader>
-        <CardContent className="flex flex-wrap items-center justify-between gap-3"><p className="max-w-2xl text-sm text-muted-foreground">Per-project live watcher routes are shown in that project’s Acquisition page. This list shows registered Watcher computers.</p><Button asChild variant="secondary"><Link to="/watcher">Open watcher activity</Link></Button></CardContent>
+        <CardHeader><CardTitle>Acquisition agent responsibilities</CardTitle><CardDescription>Acquisition agents discover new files and register them against expected project runs. They do not appear in processor health or engine-load summaries.</CardDescription></CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3"><p className="max-w-2xl text-sm text-muted-foreground">Per-project acquisition routes are shown in that project’s Acquisition page. This list shows registered acquisition computers.</p><Button asChild variant="secondary"><Link to="/acquisition-agent">Open acquisition activity</Link></Button></CardContent>
       </Card>}
 
-      {!isWatcher ? <Card>
+      {!isAcquisitionAgent ? <Card>
         <CardHeader><CardTitle>Compute integrations</CardTitle><CardDescription>Execution configuration is read from the server environment. Cloud execution is not available until a provider adapter is implemented.</CardDescription></CardHeader>
         <CardContent className="grid gap-2 md:grid-cols-2">
           <IntegrationSummary title="Slurm" ready={Boolean(slurm?.configured)} detail={slurm?.configured ? `${slurm.host}:${slurm.port} · credentials/config present` : "Not ready: set host, dedicated remote root, container image, SSH key, and known_hosts for the Slurm processor."} />
@@ -173,7 +173,7 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
           <NodeAdminCard
             key={node.id}
             node={node}
-            isWatcher={isWatcher}
+            isAcquisitionAgent={isAcquisitionAgent}
             activeJobs={(activeJobsQuery.data?.results ?? []).filter((job) => job.node === node.id)}
             busy={controlMutation.isPending || offlineMutation.isPending || diagnosticsMutation.isPending}
             onControl={(command) => controlMutation.mutate({ node, command })}
@@ -193,7 +193,7 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
 
 function NodeAdminCard({
   node,
-  isWatcher,
+  isAcquisitionAgent,
   activeJobs,
   busy,
   onControl,
@@ -201,7 +201,7 @@ function NodeAdminCard({
   onDiagnostics,
 }: {
   node: ProcessingNode;
-  isWatcher: boolean;
+  isAcquisitionAgent: boolean;
   activeJobs: ProcessingJob[];
   busy: boolean;
   onControl: (command: (typeof controlOptions)[number]) => void;
@@ -252,15 +252,15 @@ function NodeAdminCard({
           <InfoBlock label="Heartbeat" value={node.last_heartbeat_at ? `${formatDate(node.last_heartbeat_at)} (${node.seconds_since_heartbeat ?? "-"}s ago)` : "Never"} />
           <InfoBlock label="Endpoint" value={node.endpoint_url || "-"} />
           <InfoBlock label="Image / Install" value={node.container_image || "-"} />
-          {!isWatcher ? <InfoBlock label="Engine profile" value={engineProfile(node)} /> : null}
-          {!isWatcher && node.node_type.toLowerCase().includes("diann") ? <InfoBlock label="DIA-NN installations" value={diannInstallSummary} /> : null}
+          {!isAcquisitionAgent ? <InfoBlock label="Engine profile" value={engineProfile(node)} /> : null}
+          {!isAcquisitionAgent && node.node_type.toLowerCase().includes("diann") ? <InfoBlock label="DIA-NN installations" value={diannInstallSummary} /> : null}
           <InfoBlock label="IP Address" value={node.ip_address || "-"} />
           <InfoBlock label="Shared Storage" value={stringSetting(node.settings.processor_shared_storage_root) || stringSetting(node.settings.results_root) || "-"} />
           <InfoBlock label="Raw Storage" value={stringSetting(node.settings.raw_file_storage_root) || "-"} />
         </div>
 
           <div className="grid min-w-0 gap-3">
-          {!isWatcher ? <section className="min-w-0 rounded-md bg-muted p-3" aria-label="Current processor work">
+          {!isAcquisitionAgent ? <section className="min-w-0 rounded-md bg-muted p-3" aria-label="Current processor work">
             <div className="flex items-center gap-2 text-sm font-semibold"><Activity className="h-4 w-4" /> Current work</div>
             <div className="mt-2 grid gap-3">
               {activeJobs.map((job) => <JobProgress key={job.id} job={job} />)}

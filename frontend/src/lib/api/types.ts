@@ -51,6 +51,7 @@ export type AnalysisPreset = {
   code: string;
   name: string;
   analysis_type: string;
+  processing_stage: "after_diann" | "after_quantification" | "combined";
   description: string;
   defaults: Record<string, unknown>;
   required_metadata: string[];
@@ -340,7 +341,8 @@ export type WorklistImportRow = {
   sample_name: string;
   expected_filename: string;
   file_role: RawFile["file_role"];
-  qc_program?: "" | "hye" | "prtc";
+  qc_program?: "" | "hye" | "prtc" | "pq500";
+  qc_standard?: EntityId | null;
   status?: Run["status"];
   well?: string;
   plate?: string;
@@ -399,7 +401,9 @@ export type InstrumentConfiguration = {
   facility: EntityId;
   name: string;
   lc_instrument: EntityId | null;
+  lc_instrument_name?: string | null;
   ms_instrument: EntityId | null;
+  ms_instrument_name?: string | null;
   method_name: string;
   column_description: string;
   gradient_description: string;
@@ -505,7 +509,7 @@ export type RawFile = {
   acquired_at: string | null;
   imported_at: string | null;
   status: "discovered" | "validated" | "imported" | "processed" | "failed";
-  file_role: "sample" | "qc" | "hye" | "prtc" | "library" | "blank" | "true_blank" | "wash" | "calibration";
+  file_role: "sample" | "qc" | "hye" | "prtc" | "pq500" | "library" | "blank" | "true_blank" | "wash" | "calibration";
   match_confidence: number | null;
   failure_reason: string;
   metadata: Record<string, unknown>;
@@ -596,6 +600,21 @@ export type DirectUploadSession = {
   upload_urls: DirectUploadPart[];
   created_at: string;
   updated_at: string;
+};
+
+export type ReferenceAsset = {
+  id: EntityId;
+  asset_type: string;
+  filename: string;
+  storage_path: string;
+  checksum_sha256: string;
+  size_bytes: number;
+  created_at: string;
+  active: boolean;
+  scope: string;
+  project: EntityId | null;
+  experiment: EntityId | null;
+  metadata: Record<string, unknown>;
 };
 
 export type AnalysisBatch = {
@@ -759,6 +778,7 @@ export type DiannPreflightResponse = {
   organisms: string[];
   speclib_mode: string;
   reference_assets: Record<string, unknown>;
+  sample_type_presets: Record<string, Record<string, unknown>>;
   settings: Record<string, unknown>;
   performance_tags: Record<string, unknown>;
   experimental_tags: Record<string, unknown>;
@@ -861,7 +881,7 @@ export type SystemHealthSnapshot = {
     connected: number;
     stale: number;
     offline: number;
-    watcher: {
+    acquisition_agent: {
       node_type: string;
       total: number;
       connected: number;
@@ -904,6 +924,64 @@ export type SystemHealthSnapshot = {
   }>;
 };
 
+export type AdminStorageRoot = {
+  id: string;
+  role: "incoming" | "raw" | "results" | "media" | "archive" | "backup";
+  label: string;
+  tier: string;
+  path: string;
+  exists: boolean;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  used_percent: number;
+  status: "missing" | "blocked" | "warning" | "ready";
+};
+
+export type AdminStorageArchive = {
+  id: number;
+  raw_file_id: number;
+  filename: string;
+  raw_size_bytes: number;
+  project_id: number | null;
+  project_code: string;
+  status: string;
+  archive_path: string;
+  archive_size_bytes: number | null;
+  checksum_sha256: string;
+  archived_at: string | null;
+  restored_at: string | null;
+  error_message: string;
+  copies: Array<{
+    id: number;
+    role: string;
+    path: string;
+    status: string;
+    size_bytes: number | null;
+    verified_at: string | null;
+    error_message: string;
+  }>;
+};
+
+export type AdminStorageIndex = {
+  storage: AdminStorageRoot[];
+  files: { count: number; raw_size_bytes: number; unmatched: number };
+  archives: {
+    counts_by_status: Record<string, number>;
+    verified_copy_count: number;
+    results: AdminStorageArchive[];
+    truncated: boolean;
+  };
+  remote_nodes: Array<{
+    name: string;
+    kind: string;
+    status: string;
+    connected: boolean;
+    last_seen_at: string | null;
+  }>;
+  limits: { warning_percent: number; block_percent: number };
+};
+
 export type RawFileOverview = {
   total: number;
   by_status: CountBy<"status">;
@@ -936,7 +1014,8 @@ export type Run = {
   acquisition_ended_at: string | null;
   status: "planned" | "acquired" | "imported" | "processed" | "failed";
   file_role: RawFile["file_role"];
-  qc_program: "" | "hye" | "prtc";
+  qc_program: "" | "hye" | "prtc" | "pq500";
+  qc_standard: EntityId | null;
   expected_filename: string;
   worklist_position: number | null;
   hye_pair_label: string;
@@ -1077,7 +1156,7 @@ export type AcquisitionWorklist = {
 };
 
 export type QcOverview = {
-  program: "hye" | "prtc";
+  program: string;
   configured: boolean;
   qc_injection_count: number;
   complete_pair_count: number;
@@ -1164,7 +1243,7 @@ export type QcMachineSeriesPoint = {
 };
 
 export type QcDetails = {
-  program: "hye" | "prtc";
+  program: string;
   configured: boolean;
   thresholds: {
     pass_relative_error: number;
@@ -1181,6 +1260,29 @@ export type QcDetails = {
   runs?: QcPrtcRun[];
   machine_summaries?: QcMachineSummary[];
   machine_series?: QcMachineSeriesPoint[];
+  standard?: QcStandard;
+};
+
+export type QcStandard = {
+  id: EntityId;
+  code: string;
+  name: string;
+  version: string;
+  description: string;
+  material_type: "synthetic_peptide_mix" | "protein_mix" | "matrix_matched" | "other";
+  matrix: string;
+  application: "system_suitability" | "relative_quantification" | "absolute_quantification" | "process_control" | "other";
+  sample_mode: "in_sample" | "separate_injection" | "either";
+  processing_stage: "after_diann" | "after_quantification" | "combined";
+  quantification_method: string;
+  analysis_type: string;
+  diann_required: boolean;
+  downstream_tool: string;
+  analytes: Array<Record<string, unknown>>;
+  acceptance_criteria: Record<string, unknown>;
+  processing_config: Record<string, unknown>;
+  worklist_policy: Record<string, unknown>;
+  active: boolean;
 };
 
 export type ProjectAssistantModel = { provider: "openai" | "anthropic"; model: string };
@@ -1223,6 +1325,7 @@ export type QcPrtcRun = {
   missing_peptides: string[];
   out_of_tolerance_peptides: string[];
   finished_at: string | null;
+  imported_at?: string | null;
   machine_key?: string;
   machine_label?: string;
   project_id?: EntityId;

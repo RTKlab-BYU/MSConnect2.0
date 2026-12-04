@@ -12,6 +12,8 @@ const AcceptInvitationPage = lazy(() => import("@/features/auth/accept-invitatio
 const AdminSetupPage = lazy(() => import("@/features/admin/setup-page"));
 const AdminGlobalSettingsPage = lazy(() => import("@/features/admin/global-settings-page"));
 const AdminAssistantPage = lazy(() => import("@/features/admin/assistant-admin-page"));
+const StorageManagementPage = lazy(() => import("@/features/admin/storage-management-page"));
+const AdminQcStandardsPage = lazy(() => import("@/features/admin/qc-standards-page"));
 const AgentProvisioningPage = lazy(() => import("@/features/admin/agent-provisioning-page"));
 const InstrumentConfigurationsPage = lazy(() => import("@/features/admin/instrument-configurations-page"));
 const ProjectsPage = lazy(() => import("@/features/projects/projects-page"));
@@ -28,7 +30,7 @@ const QcPage = lazy(() => import("@/features/qc/qc-page"));
 const HyePairPage = lazy(() => import("@/features/qc/hye-pair-page"));
 const MonitoringPage = lazy(() => import("@/features/monitoring/monitoring-page"));
 const ProcessingPage = lazy(() => import("@/features/processing/processing-page"));
-const WatcherPage = lazy(() => import("@/features/watcher/watcher-page"));
+const AcquisitionAgentPage = lazy(() => import("@/features/acquisition-agent/acquisition-agent-page"));
 const UploadsPage = lazy(() => import("@/features/uploads/uploads-page"));
 const SettingsPage = lazy(() => import("@/features/settings/settings-page"));
 
@@ -123,6 +125,14 @@ export const router = createBrowserRouter(
           ),
         },
         {
+          path: "admin/storage",
+          element: <RoleGuard allow={["admin"]}><Suspense fallback={<RouteFallback label="Loading storage management" />}><StorageManagementPage /></Suspense></RoleGuard>,
+        },
+        {
+          path: "admin/qc-standards",
+          element: <RoleGuard allow={["admin"]}><Suspense fallback={<RouteFallback label="Loading QC standards" />}><AdminQcStandardsPage /></Suspense></RoleGuard>,
+        },
+        {
           path: "admin/assistant",
           element: (
             <RoleGuard allow={["admin"]}>
@@ -171,7 +181,9 @@ export const router = createBrowserRouter(
         {
           path: "qc",
           element: (
-            <Navigate to="/qc/hye" replace />
+            <RoleGuard allow={["admin", "pi", "researcher", "collaborator"]}>
+              <Suspense fallback={<RouteFallback label="Loading QC workspace" />}><QcPage /></Suspense>
+            </RoleGuard>
           ),
         },
         {
@@ -187,6 +199,14 @@ export const router = createBrowserRouter(
           element: (
             <RoleGuard allow={["admin", "pi", "researcher", "collaborator"]}>
               <Suspense fallback={<RouteFallback label="Loading PRTC QC workspace" />}><QcPage /></Suspense>
+            </RoleGuard>
+          ),
+        },
+        {
+          path: "qc/pq500",
+          element: (
+            <RoleGuard allow={["admin", "pi", "researcher", "collaborator"]}>
+              <Suspense fallback={<RouteFallback label="Loading PQ500 QC workspace" />}><QcPage /></Suspense>
             </RoleGuard>
           ),
         },
@@ -229,15 +249,16 @@ export const router = createBrowserRouter(
           ),
         },
         {
-          path: "watcher",
+          path: "acquisition-agent",
           element: (
             <RoleGuard allow={["admin", "pi"]}>
-              <Suspense fallback={<RouteFallback label="Loading watcher console" />}>
-                <WatcherPage />
+              <Suspense fallback={<RouteFallback label="Loading acquisition console" />}>
+                <AcquisitionAgentPage />
               </Suspense>
             </RoleGuard>
           ),
         },
+        { path: "watcher", element: <Navigate to="/acquisition-agent" replace /> },
         {
           path: "uploads",
           element: (

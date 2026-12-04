@@ -21,8 +21,8 @@ export default function MonitoringPage() {
   const active = feed.jobsOverview?.active ?? 0;
   const failed = feed.jobsOverview?.failed ?? 0;
   const rawFiles = feed.rawFilesOverview?.total ?? 0;
-  const watchers = feed.nodes.filter((node) => node.node_type.toLowerCase().includes("watcher") || node.metadata.mode === "staged-direct-upload");
-  const processors = feed.nodes.filter((node) => !watchers.includes(node));
+  const acquisitionAgents = feed.nodes.filter((node) => node.node_type.toLowerCase().includes("acquisition_agent") || node.node_type.toLowerCase().includes("watcher") || node.metadata.mode === "staged-direct-upload");
+  const processors = feed.nodes.filter((node) => !acquisitionAgents.includes(node));
 
   useEffect(() => {
     if (!feed.lastUpdatedAt) return;
@@ -67,7 +67,7 @@ export default function MonitoringPage() {
         <MetricCard label="Active Jobs" value={active} detail="queued, assigned, running, retrying" />
         <MetricCard label="Failed Jobs" value={failed} detail="needs review" />
         <MetricCard label="Processing Nodes" value={feed.nodesOverview?.total ?? "-"} detail="registered workers" />
-        <MetricCard label="Watchers online" value={watchers.filter((node) => node.health === "green").length} detail={`${watchers.length} registered`} />
+        <MetricCard label="Acquisition agents online" value={acquisitionAgents.filter((node) => node.health === "green").length} detail={`${acquisitionAgents.length} registered`} />
         <MetricCard label="Processors online" value={processors.filter((node) => node.health === "green").length} detail={`${processors.length} registered`} />
         <MetricCard label="Raw Files" value={rawFiles} detail="known SDMS files" />
         <MetricCard label="Unmatched Raw" value={feed.rawFilesOverview?.unmatched ?? "-"} detail="operator review" />
@@ -93,7 +93,7 @@ export default function MonitoringPage() {
         </Card>
 
         <div className="grid gap-4">
-          <NodeGroup title="Watchers" description="Heartbeat and latest scan/upload activity reported by each Watcher computer." nodes={watchers} empty="No Watcher computers are registered." />
+          <NodeGroup title="Acquisition agents" description="Heartbeat and latest scan/upload activity reported by each acquisition computer." nodes={acquisitionAgents} empty="No acquisition agent computers are registered." />
           <NodeGroup title="Connected processors" description="Live worker inventory, node health, current control metadata, and heartbeat." nodes={processors} empty="No processors are registered." />
         </div>
       </section>

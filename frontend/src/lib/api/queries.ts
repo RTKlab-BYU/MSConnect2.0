@@ -8,10 +8,12 @@ import type {
   AdminUserRecord,
   AdminLabDirectory,
   AdminRuntimeSettings,
+  AdminStorageIndex,
   AppRole,
   MembershipRole,
   AnalysisBatch,
   AnalysisPreset,
+  ReferenceAsset,
   ChromatogramsResponse,
   CurrentUser,
   DeploymentSettings,
@@ -51,6 +53,7 @@ import type {
   ProjectSummary,
   QcDetails,
   QcOverview,
+  QcStandard,
   RawFile,
   RawFileDerivative,
   RawFileOverview,
@@ -85,6 +88,7 @@ export const queryKeys = {
   adminUserAccess: () => ["admin-user-access"] as const,
   adminLabDirectory: () => ["admin-lab-directory"] as const,
   adminRuntimeSettings: () => ["admin-runtime-settings"] as const,
+  adminStorage: (project?: number) => ["admin-storage", project] as const,
   rawFiles: (params: ListParams) => ["raw-files", params] as const,
   rawFilesOverview: (params?: ListParams) => ["raw-files", "overview", params] as const,
   rawFileDerivatives: (params?: ListParams) => ["raw-file-derivatives", params] as const,
@@ -111,6 +115,7 @@ export const queryKeys = {
   projectMembers: (id: number) => ["project", id, "members"] as const,
   qcOverview: (params?: ListParams) => ["qc", "overview", params] as const,
   qcDetails: (params?: ListParams) => ["qc", "details", params] as const,
+  qcStandards: (params?: ListParams) => ["qc-standards", params] as const,
   intakeRequests: (params?: ListParams) => ["intake-requests", params] as const,
   intakeMetrics: () => ["intake-requests", "metrics"] as const,
 };
@@ -157,7 +162,7 @@ export function resendAdminUserEmail(userId: number): Promise<AccountEmailResult
   return postResource(`/admin/user-access/${userId}/resend-email/`, {});
 }
 
-export function deleteProvisionedAgent(role: "watcher" | "processor", id: number): Promise<void> {
+export function deleteProvisionedAgent(role: "acquisition_agent" | "processor", id: number): Promise<void> {
   return deleteResource(`/admin/agents/${role}/${id}/`);
 }
 
@@ -185,6 +190,11 @@ export function createAdminOrganization(payload: Record<string, string | number>
 
 export function fetchAdminRuntimeSettings(): Promise<AdminRuntimeSettings> {
   return getResource<AdminRuntimeSettings>("/admin/runtime-settings/");
+}
+
+export function fetchAdminStorage(projectId?: number): Promise<AdminStorageIndex> {
+  const query = projectId ? `?project=${projectId}` : "";
+  return getResource<AdminStorageIndex>(`/admin/storage/${query}`);
 }
 
 export function acceptInvitation(payload: { uid: string; token: string; password: string }): Promise<{ verified: boolean; user_id: number }> {
@@ -286,8 +296,8 @@ export function fetchProjectDiannPreflight(id: number, params?: ListParams): Pro
   return getResource<DiannPreflightResponse>(`/projects/${id}/diann-preflight/${query.toString() ? `?${query}` : ""}`);
 }
 
-export function updateProjectDiannSettings(id: number, experiment: number, settings: Record<string, unknown>) {
-  return patchResource<DiannPreflightResponse>(`/projects/${id}/diann-settings/?experiment=${experiment}`, { settings });
+export function updateProjectDiannSettings(id: number, experiment: number, settings: Record<string, unknown>, sampleType = "real_sample") {
+  return patchResource<DiannPreflightResponse>(`/projects/${id}/diann-settings/?experiment=${experiment}`, { settings, sample_type: sampleType });
 }
 
 export function fetchPipelineEvents(params?: ListParams): Promise<Paginated<PipelineEvent>> {
@@ -372,6 +382,14 @@ export function uploadReferenceAsset(file: File, assetType: "fasta" | "spectral_
   );
 }
 
+export function fetchReferenceAssets(params?: ListParams) {
+  return paginatedResource<ReferenceAsset>("/reference-assets/", { ordering: "-created_at", ...params });
+}
+
+export function setReferenceAssetActive(id: number, active: boolean) {
+  return postResource<ReferenceAsset>(`/reference-assets/${id}/set-active/`, { active });
+}
+
 export function importProjectWorklist(projectId: number, payload: WorklistImportPayload): Promise<WorklistImportResponse> {
   return postResource<WorklistImportResponse>(`/projects/${projectId}/import-worklist/`, payload);
 }
@@ -444,7 +462,7 @@ export function rerunLatestDiannBatch(projectId: number): Promise<{
 
 export function reanalyzeProject(
   projectId: number,
-  payload: { executor: "local" | "slurm"; experiment?: number; organisms?: string[]; diann_settings?: Record<string, unknown>; speclib_mode?: "reuse" | "rebuild" | "custom"; speclib_path?: string },
+  payload: { executor: "local" | "slurm"; experiment?: number; organisms?: string[]; diann_settings?: Record<string, unknown>; sample_type?: string; speclib_mode?: "reuse" | "rebuild" | "custom"; speclib_path?: string },
 ): Promise<AnalysisBatch[]> {
   return postResource<AnalysisBatch[]>(`/projects/${projectId}/reanalyze/`, payload);
 }
@@ -608,7 +626,7 @@ export function updateAcquisitionAgent(id: number, payload: { ms_instrument: num
 }
 
 export type ProvisionedAgent = {
-  role: "watcher" | "processor";
+  role: "acquisition_agent" | "processor";
   id: number;
   name: string;
   node_type?: string;
@@ -619,9 +637,9 @@ export type ProvisionedAgent = {
   last_heartbeat_at?: string | null;
 };
 
-export type AgentProvisioningIndex = { watchers: ProvisionedAgent[]; processors: ProvisionedAgent[] };
+export type AgentProvisioningIndex = { acquisition_agents: ProvisionedAgent[]; watchers?: ProvisionedAgent[]; processors: ProvisionedAgent[] };
 export type AgentProvisioningCreated = {
-  role: "watcher" | "processor";
+  role: "acquisition_agent" | "processor";
   id: number;
   name: string;
   engine?: string;
@@ -648,7 +666,7 @@ export function createProvisionedAgent(payload: Record<string, string | number>)
   return postResource("/admin/agents/", payload);
 }
 
-export function activateProvisionedAgent(role: "watcher" | "processor", id: number): Promise<ProvisionedAgent> {
+export function activateProvisionedAgent(role: "acquisition_agent" | "processor", id: number): Promise<ProvisionedAgent> {
   return postResource(`/admin/agents/${role}/${id}/ready/`, {});
 }
 
@@ -690,4 +708,16 @@ export function fetchQcDetails(params?: ListParams): Promise<QcDetails> {
     if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
   });
   return getResource<QcDetails>(`/qc/details/${query.toString() ? `?${query}` : ""}`);
+}
+
+export function fetchQcStandards(params?: ListParams): Promise<Paginated<QcStandard>> {
+  return paginatedResource<QcStandard>("/qc-standards/", { page_size: 200, ...params });
+}
+
+export function createQcStandard(payload: Partial<QcStandard>): Promise<QcStandard> {
+  return postResource<QcStandard>("/qc-standards/", payload);
+}
+
+export function updateQcStandard(id: number, payload: Partial<QcStandard>): Promise<QcStandard> {
+  return patchResource<QcStandard>(`/qc-standards/${id}/`, payload);
 }

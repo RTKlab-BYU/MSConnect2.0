@@ -1,5 +1,5 @@
-import WatcherPage from "@/features/watcher/watcher-page";
+import AcquisitionAgentPage from "@/features/acquisition-agent/acquisition-agent-page";
 
 export default function UploadsPage() {
-  return <WatcherPage />;
+  return <AcquisitionAgentPage />;
 }

@@ -14,7 +14,7 @@ import { useUiStore } from "@/store/ui-store";
 
 const primaryItems = [
   { to: "/projects", label: "Projects", icon: FlaskConical },
-  { to: "/qc/hye", label: "Quality control", icon: Microscope },
+  { to: "/qc", label: "Quality control", icon: Microscope },
   { to: "/monitoring", label: "Live status", icon: Activity, operatorOnly: true },
   { to: "/settings", label: "Operations", icon: Settings2, adminOnly: true },
   { to: "/admin/users", label: "Administration", icon: Users, adminOnly: true },
@@ -103,7 +103,7 @@ export function AppShell() {
         <aside className="bg-secondary p-3 md:p-4">
           <div className="flex gap-1 overflow-x-auto md:grid md:content-start md:gap-1.5">
             {items.map((item) => {
-              const active = item.to === "/qc/hye" ? location.pathname.startsWith("/qc") : undefined;
+              const active = item.to === "/qc" ? location.pathname.startsWith("/qc") : undefined;
               return (
                 <NavLink
                   key={item.to}

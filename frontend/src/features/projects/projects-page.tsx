@@ -139,7 +139,7 @@ export default function ProjectsPage() {
   });
   const currentUserQuery = useQuery({ queryKey: queryKeys.currentUser(), queryFn: fetchCurrentUser });
   const activeConfigurations = (configurationQuery.data?.results ?? []).filter((configuration) => configuration.active && configuration.lc_instrument && configuration.ms_instrument && configuration.method_name.trim());
-  const canManageConfigurations = currentUserQuery.data?.global_role === "admin" || currentUserQuery.data?.is_superuser || currentUserQuery.data?.labs.some((lab) => lab.role === "facility_manager" || lab.role === "admin");
+  const canManageConfigurations = currentUserQuery.data?.global_role === "admin" || currentUserQuery.data?.is_superuser;
 
   const samples = useMemo(() => assignWells(parseSampleText(sampleText), plateType), [sampleText, plateType]);
   const conditionCounts = useMemo(() => countConditions(samples), [samples]);
@@ -344,12 +344,12 @@ export default function ProjectsPage() {
               <DialogTrigger asChild>
                 <Button>
                   <Plus className="h-4 w-4" />
-                  Quick start
+                  New project
                 </Button>
               </DialogTrigger>
               <DialogContent className="max-w-xl">
                 <DialogHeader>
-                  <DialogTitle>Quick start project</DialogTitle>
+                  <DialogTitle>New project</DialogTitle>
                   <DialogDescription>A project code and starter experiment are created automatically. Upload worklists and manage sharing from the project workspace.</DialogDescription>
                 </DialogHeader>
                 <form className="grid gap-3" onSubmit={submitQuickStart}>
@@ -367,13 +367,6 @@ export default function ProjectsPage() {
                 </form>
               </DialogContent>
             </Dialog>
-            <Button type="button" variant="secondary" onClick={() => {
-              setSetupError("");
-              setPreflightError("");
-              setPreflightPreview(null);
-              setStep(0);
-              setDialogOpen(true);
-            }}>Full setup</Button>
           </>
           )
         }
@@ -464,12 +457,12 @@ export default function ProjectsPage() {
                             <SelectContent>
                               {activeConfigurations.map((configuration) => (
                                 <SelectItem key={configuration.id} value={String(configuration.id)}>
-                                  {configuration.name}{configuration.method_name ? ` · ${configuration.method_name}` : ""}
+                                  {configuration.name}{configuration.lc_instrument_name ? ` · LC: ${configuration.lc_instrument_name}` : ""}{configuration.method_name ? ` · ${configuration.method_name}` : ""}
                                 </SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
-                          <span className="text-xs font-normal text-muted-foreground">Facility admins and managers maintain LC methods and the associated MS configuration.</span>
+                          <span className="text-xs font-normal text-muted-foreground">Choose the LC-MS setup and method used for this project. Admins maintain the saved settings; your selection is recorded with the project worklist.</span>
                           {canManageConfigurations ? <Link className="text-xs font-semibold text-primary underline underline-offset-2" to="/admin/lc-ms">Manage LC-MS setups</Link> : null}
                         </label>
                         <label className="grid gap-1 text-sm font-bold">
@@ -497,7 +490,7 @@ export default function ProjectsPage() {
                       </div>
                       {activeConfigurations.length === 0 ? (
                         <div role="status" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
-                          No active LC-MS configurations are available for this facility. Ask a facility manager to add the LC method and MS setup before creating an acquisition worklist.
+                          No active LC-MS configurations are available for this facility. Ask an administrator to add the LC and method settings before creating an acquisition worklist.
                         </div>
                       ) : null}
                       <div className="grid gap-3 rounded-lg bg-muted p-4 md:grid-cols-[1fr_180px]">

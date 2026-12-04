@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { MetricCard, PageHero } from "@/components/layout/page-section";
 import { MachineTrendChart } from "@/components/data/machine-trend-chart";
@@ -16,15 +16,30 @@ import {
   fetchProjects,
   fetchQcDetails,
   fetchQcOverview,
+  fetchQcStandards,
   queryKeys,
 } from "@/lib/api/queries";
 import { formatDate } from "@/lib/format";
 
 export default function QcPage() {
   const location = useLocation();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const program = location.pathname.includes("/prtc") || searchParams.get("program") === "prtc" ? "prtc" : "hye";
+  const standardsQuery = useQuery({
+    queryKey: queryKeys.qcStandards({ active: "true" }),
+    queryFn: () => fetchQcStandards({ active: "true" }),
+  });
+  const standards = standardsQuery.data?.results ?? [];
+  const standardParam = searchParams.get("standard") ?? "";
+  const legacyCode = location.pathname.includes("/prtc") || searchParams.get("program") === "prtc"
+    ? "prtc"
+    : location.pathname.includes("/pq500") || searchParams.get("program") === "pq500" ? "pq500"
+    : location.pathname.includes("/hye") || searchParams.get("program") === "hye" ? "hye" : "";
+  const selectedStandard = standards.find((standard) => String(standard.id) === standardParam || standard.code === standardParam)
+    ?? standards.find((standard) => standard.code === legacyCode)
+    ?? standards[0]
+    ?? null;
+  const program = selectedStandard?.analysis_type === "hye_ratio" ? "hye" : selectedStandard?.analysis_type === "skyline_prtc" ? "prtc" : "generic";
+  const tabValue = selectedStandard ? String(selectedStandard.id) : "none";
   const project = searchParams.get("project") ?? "all";
   const experiment = searchParams.get("experiment") ?? "all";
   const worklist = searchParams.get("worklist") ?? "all";
@@ -51,7 +66,7 @@ export default function QcPage() {
   }
 
   const qcParams = {
-    program,
+    standard: selectedStandard ? String(selectedStandard.id) : "",
     project: project === "all" ? "" : project,
     experiment: experiment === "all" ? "" : experiment,
     worklist: worklist === "all" ? "" : worklist,
@@ -89,8 +104,8 @@ export default function QcPage() {
   const prtcRuns = details?.runs ?? [];
   const machineSummaries = details?.machine_summaries ?? [];
   const machineSeries = details?.machine_series ?? [];
-  const passThreshold = details ? Math.round(details.thresholds.pass_relative_error * 100) : 20;
-  const warningThreshold = details ? Math.round(details.thresholds.warning_relative_error * 100) : 50;
+  const passThreshold = typeof details?.thresholds.pass_relative_error === "number" ? Math.round(details.thresholds.pass_relative_error * 100) : 20;
+  const warningThreshold = typeof details?.thresholds.warning_relative_error === "number" ? Math.round(details.thresholds.warning_relative_error * 100) : 50;
   const healthValues = (details?.pairs ?? []).map((pair) => pair.health_score).filter((value): value is number => value !== null);
   const healthScore = healthValues.length ? Math.round(healthValues.reduce((sum, value) => sum + value, 0) / healthValues.length) : null;
   const hyeProjects = useMemo(() => {
@@ -115,25 +130,24 @@ export default function QcPage() {
       <PageHero
         eyebrow="Assay health"
         title="QC"
-        description={program === "hye" ? "Projects with HYE controls. Select a project to review its pair summary and sequence files." : "Continuous Skyline monitoring for the PRTC peptide standard."}
+        description={selectedStandard?.description || (selectedStandard ? `${selectedStandard.name} · ${selectedStandard.application.replaceAll("_", " ")}` : "QC standards and analyses configured by your administrator.")}
         actions={
           <>
             <StatusBadge status="qc" />
-            <StatusBadge status={program === "hye" ? "pass" : "warning"} />
+            {selectedStandard ? <StatusBadge status={selectedStandard.active ? "active" : "inactive"} /> : null}
           </>
         }
       />
 
-      <Tabs className="grid gap-4" value={program} onValueChange={(value) => navigate(value === "prtc" ? "/qc/prtc" : "/qc/hye")}>
-        <TabsList>
-          <TabsTrigger value="hye">HYE</TabsTrigger>
-          <TabsTrigger value="prtc">PRTC</TabsTrigger>
+      {standards.length ? <Tabs className="grid gap-4" value={tabValue} onValueChange={(value) => updateParam("standard", value)}>
+        <TabsList className="h-auto flex-wrap justify-start">
+          {standards.map((standard) => <TabsTrigger key={standard.id} value={String(standard.id)}>{standard.name}</TabsTrigger>)}
         </TabsList>
 
-        {program === "prtc" || project !== "all" ? <Card>
+        {program !== "hye" || project !== "all" ? <Card>
           <CardHeader>
             <CardTitle>QC filters</CardTitle>
-            <CardDescription>Scope HYE pseudo-project reporting by project or acquisition worklist.</CardDescription>
+            <CardDescription>Scope standard QC reporting by project or acquisition worklist.</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -189,7 +203,7 @@ export default function QcPage() {
               </Select> : null}
               <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">From<input className="h-10 rounded-md border border-transparent bg-muted px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" type="date" value={start} onChange={(event) => updateParam("start", event.target.value)} /></label>
               <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">To<input className="h-10 rounded-md border border-transparent bg-muted px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" type="date" value={end} onChange={(event) => updateParam("end", event.target.value)} /></label>
-              <div className="rounded-md bg-muted px-4 py-3 text-sm text-muted-foreground">Ratios within {passThreshold}% pass; warning extends to {warningThreshold}%.</div>
+              {program === "hye" ? <div className="rounded-md bg-muted px-4 py-3 text-sm text-muted-foreground">Ratios within {passThreshold}% pass; warning extends to {warningThreshold}%.</div> : null}
             </div>
           </CardContent>
         </Card> : null}
@@ -203,7 +217,7 @@ export default function QcPage() {
           <MetricCard label="HYE Health" value={healthScore === null ? "-" : `${healthScore}/100`} detail="ratio and completeness indicator" />
         </section> : null}
 
-        <TabsContent value="hye" className="mt-0 grid gap-4">
+        {program === "hye" ? <TabsContent value={tabValue} className="mt-0 grid gap-4">
           {project === "all" ? (
             <section className="grid gap-3">
               <div className="grid gap-1">
@@ -388,9 +402,9 @@ export default function QcPage() {
           )}
             </>
           )}
-        </TabsContent>
+        </TabsContent> : null}
 
-        <TabsContent value="prtc" className="mt-0 grid gap-4">
+        {program === "prtc" ? <TabsContent value={tabValue} className="mt-0 grid gap-4">
           <Card>
             <CardHeader>
               <CardTitle>PRTC standards</CardTitle>
@@ -479,8 +493,35 @@ export default function QcPage() {
               </CardHeader>
             </Card>
           )}
-        </TabsContent>
-      </Tabs>
+        </TabsContent> : null}
+
+        {program === "generic" ? <TabsContent value={tabValue} className="mt-0 grid gap-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>{selectedStandard?.name}</CardTitle>
+              <CardDescription>{details?.empty_message || "Standard-specific processing will use the definition configured by an administrator."}</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 md:grid-cols-3">
+              <div className="rounded-md bg-muted px-3 py-3">
+                <div className="text-xs font-bold uppercase text-muted-foreground">Tagged injections</div>
+                <div className="mt-2 text-xl font-bold">{overview?.qc_injection_count ?? 0}</div>
+                <div className="mt-1 text-sm text-muted-foreground">standard rows in matching worklists</div>
+              </div>
+              <div className="rounded-md bg-muted px-3 py-3">
+                <div className="text-xs font-bold uppercase text-muted-foreground">Raw files imported</div>
+                <div className="mt-2 text-xl font-bold">{overview ? overview.qc_injection_count - overview.missing_raw_file_count : 0}</div>
+                <div className="mt-1 text-sm text-muted-foreground">for the selected filters</div>
+              </div>
+              <div className="rounded-md bg-muted px-3 py-3">
+                <div className="text-xs font-bold uppercase text-muted-foreground">Latest file</div>
+                <div className="mt-2 text-base font-semibold">{formatDate(overview?.latest_completed_at)}</div>
+                <div className="mt-1 text-sm text-muted-foreground">most recently imported standard file</div>
+              </div>
+            </CardContent>
+          </Card>
+          {details?.runs?.length ? <Card><CardHeader><CardTitle>Standard runs</CardTitle><CardDescription>Per-run DIA-NN intake and acquisition status.</CardDescription></CardHeader><CardContent><div className="table-scroll"><table className="w-full min-w-[720px] text-sm"><thead className="text-left text-xs uppercase text-muted-foreground"><tr><th className="border-b px-2 py-2">Run</th><th className="border-b px-2 py-2">Project</th><th className="border-b px-2 py-2">Status</th><th className="border-b px-2 py-2">Imported</th></tr></thead><tbody>{details.runs.map((run) => <tr key={run.run_id} className="border-b"><td className="px-2 py-2">{run.run_name || run.filename}</td><td className="px-2 py-2">{run.project_code}</td><td className="px-2 py-2"><StatusBadge status={run.status} /></td><td className="px-2 py-2">{formatDate(run.imported_at)}</td></tr>)}</tbody></table></div></CardContent></Card> : null}
+        </TabsContent> : null}
+      </Tabs> : <Card><CardHeader><CardTitle>No QC standards configured</CardTitle><CardDescription>QC is blank until an administrator adds and activates a standard. Each standard can define its analytes, acceptance criteria, and downstream analysis method.</CardDescription></CardHeader></Card>}
     </div>
   );
 }

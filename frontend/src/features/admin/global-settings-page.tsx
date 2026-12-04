@@ -9,6 +9,8 @@ import {
   fetchAdminRuntimeSettings,
   fetchDeploymentSettings,
   fetchProcessingPipelines,
+  fetchReferenceAssets,
+  setReferenceAssetActive,
   queryKeys,
   sendNotificationTest,
   updateDeploymentSettings,
@@ -27,8 +29,9 @@ export default function AdminGlobalSettingsPage() {
   const runtimeQuery = useQuery({ queryKey: queryKeys.adminRuntimeSettings(), queryFn: fetchAdminRuntimeSettings });
   const deploymentQuery = useQuery({ queryKey: queryKeys.deploymentSettings(), queryFn: fetchDeploymentSettings });
   const pipelinesQuery = useQuery({ queryKey: queryKeys.processingPipelines({ page: 1, page_size: 500 }), queryFn: () => fetchProcessingPipelines({ page: 1, page_size: 500 }) });
-  const [threads, setThreads] = useState("");
-  const [tempPath, setTempPath] = useState("");
+  const referenceAssetsQuery = useQuery({ queryKey: ["reference-assets", { page: 1, page_size: 500 }], queryFn: () => fetchReferenceAssets({ page: 1, page_size: 500 }) });
+  const defaultPresetTemplate = { report: "diann-report.parquet", q_value: 0.005, matrices: true, individual_reports: false, individual_mass_acc: true, individual_windows: true, generate_speclib: false, fasta_search: false, out_library: "" };
+  const [defaultPresetsText, setDefaultPresetsText] = useState(JSON.stringify({ real_sample: defaultPresetTemplate, qc_hye: defaultPresetTemplate, blank: defaultPresetTemplate, library: defaultPresetTemplate }, null, 2));
   const [prtcPipeline, setPrtcPipeline] = useState("");
   const [targetedPipeline, setTargetedPipeline] = useState("");
   const [primaryLabName, setPrimaryLabName] = useState("");
@@ -46,13 +49,12 @@ export default function AdminGlobalSettingsPage() {
   useEffect(() => {
     const storedMetadata = objectValue(deployment?.metadata);
     const storedDiann = objectValue(storedMetadata.diann);
-    const storedTags = objectValue(storedDiann.performance_tags ?? storedMetadata.diann_performance_tags);
     const storedNotifications = objectValue(storedMetadata.notifications);
     const storedIdentity = objectValue(storedMetadata.instance_identity);
     const storedExtensions = storedMetadata.allowed_acquisition_extensions;
     setAcquisitionExtensions(Array.isArray(storedExtensions) ? storedExtensions.join(", ") : ".raw, .mzML, .mzXML, .wiff, .scan, .d");
-    setThreads(storedTags.threads === undefined ? "" : String(storedTags.threads));
-    setTempPath(storedTags.temp === undefined ? "" : String(storedTags.temp));
+    const savedPresets = objectValue(storedDiann.sample_type_presets);
+    setDefaultPresetsText(JSON.stringify(Object.keys(savedPresets).length ? savedPresets : { real_sample: defaultPresetTemplate, qc_hye: defaultPresetTemplate, blank: defaultPresetTemplate, library: defaultPresetTemplate }, null, 2));
     setPrtcPipeline(deployment?.prtc_skyline_pipeline ? String(deployment.prtc_skyline_pipeline) : "");
     setTargetedPipeline(deployment?.targeted_skyline_pipeline ? String(deployment.targeted_skyline_pipeline) : "");
     setPrimaryLabName(String(storedIdentity.primary_lab_name ?? ""));
@@ -66,7 +68,7 @@ export default function AdminGlobalSettingsPage() {
       targeted_skyline_pipeline: targetedPipeline ? Number(targetedPipeline) : null,
       metadata: {
         ...metadata,
-        diann: { ...diann, performance_tags: { threads: threads.trim() || undefined, temp: tempPath.trim() || undefined } },
+        diann: { ...diann, sample_type_presets: JSON.parse(defaultPresetsText) },
         instance_identity: { ...objectValue(metadata.instance_identity), primary_lab_name: primaryLabName.trim() },
         notifications: { recipients: recipients.split(",").map((email) => email.trim()).filter(Boolean), cooldown_seconds: Number(cooldown) || 3600 },
         allowed_acquisition_extensions: acquisitionExtensions.split(",").map((extension) => extension.trim().toLowerCase()).filter(Boolean),
@@ -132,11 +134,7 @@ export default function AdminGlobalSettingsPage() {
       <Card>
         <CardHeader><CardTitle>Instance defaults</CardTitle><CardDescription>Applied across project preflight and site-level processing configuration.</CardDescription></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
-          <Field label="DIA-NN threads">
-            <Input name="global_diann_threads" inputMode="numeric" value={threads} onChange={(event) => setThreads(event.target.value)} placeholder="1" />
-            <span className="text-xs font-normal text-muted-foreground">Site-wide default for newly configured pipelines. Existing job snapshots keep their saved thread count.</span>
-          </Field>
-          <Field label="DIA-NN temporary directory"><Input name="global_diann_temp" value={tempPath} onChange={(event) => setTempPath(event.target.value)} placeholder="/scratch/diann" /></Field>
+          <div className="rounded-md border p-3 text-sm text-muted-foreground">DIA-NN threads and temporary storage come from the selected processing node. They are not part of researcher presets.</div>
           <Field label="Default PRTC Skyline pipeline"><PipelineSelect name="default_prtc_pipeline" value={prtcPipeline} onChange={setPrtcPipeline} pipelines={pipelines} /></Field>
           <Field label="Default targeted Skyline pipeline"><PipelineSelect name="default_targeted_pipeline" value={targetedPipeline} onChange={setTargetedPipeline} pipelines={pipelines} /></Field>
           <Field label="Notification recipients (comma-separated)"><Input name="global_notification_recipients" type="text" autoComplete="off" spellCheck={false} value={recipients} onChange={(event) => setRecipients(event.target.value)} placeholder="ops@example.org, pi@example.org" /></Field>
@@ -145,6 +143,29 @@ export default function AdminGlobalSettingsPage() {
           <div className="flex flex-wrap items-end gap-2 md:col-span-2">
             <Button variant="secondary" onClick={() => testMutation.mutate()} disabled={testMutation.isPending}>{testMutation.isPending ? "Sending test…" : "Send test email"}</Button>
             <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save global settings"}</Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Default DIA-NN presets</CardTitle><CardDescription>Global starting settings by sample type. Project presets can override these; each queued analysis records its resolved settings.</CardDescription></CardHeader>
+        <CardContent className="grid gap-3">
+          <textarea aria-label="Default DIA-NN presets JSON" className="min-h-48 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={defaultPresetsText} onChange={(event) => setDefaultPresetsText(event.target.value)} spellCheck={false} />
+          <p className="text-xs text-muted-foreground">Valid sample types: real_sample, qc_hye, blank, library. Store analytical DIA-NN settings only.</p>
+          <Button onClick={() => { try { JSON.parse(defaultPresetsText); saveMutation.mutate(); } catch { setError("Default DIA-NN presets must be valid JSON."); } }} disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save global presets"}</Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Shared reference assets</CardTitle><CardDescription>Registered FASTA and spectral-library files, including their project scope, storage location, and checksum.</CardDescription></CardHeader>
+        <CardContent>
+          {referenceAssetsQuery.isError ? <p role="alert" className="text-sm text-destructive">{referenceAssetsQuery.error.message}</p> : null}
+          <div className="divide-y rounded-md border">
+            {(referenceAssetsQuery.data?.results ?? []).map((asset) => <div key={asset.id} className="grid gap-1 px-3 py-2 text-sm md:grid-cols-[1fr_auto]">
+              <div className="min-w-0"><div className="font-medium">{String(asset.metadata.title || asset.filename)} <span className="font-normal text-muted-foreground">· {asset.asset_type.replaceAll("_", " ")}</span></div><div className="break-all text-xs text-muted-foreground">{asset.filename} · {asset.scope} scope · {String(asset.metadata.organisms || "Organism not tagged")}</div><div className="break-all text-xs text-muted-foreground">{asset.storage_path}</div><div className="break-all text-xs text-muted-foreground">SHA-256 {asset.checksum_sha256}</div></div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">{new Date(asset.created_at).toLocaleDateString()} · {asset.active ? "Active" : "Retired"}<Button size="sm" variant="secondary" onClick={() => setReferenceAssetActive(Number(asset.id), !asset.active).then(() => queryClient.invalidateQueries({ queryKey: ["reference-assets"] })).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not update resource status."))}>{asset.active ? "Retire" : "Reactivate"}</Button></div>
+            </div>)}
+            {!referenceAssetsQuery.isLoading && !(referenceAssetsQuery.data?.results ?? []).length ? <div className="px-3 py-4 text-sm text-muted-foreground">No shared reference assets registered.</div> : null}
           </div>
         </CardContent>
       </Card>

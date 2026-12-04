@@ -74,7 +74,7 @@ export default function DashboardPage() {
           <MetricCard label="Projects" value={projectsQuery.data?.count ?? "—"} detail={`${projects.filter((p) => p.status === "active").length} active`} />
           <MetricCard label="Raw Files" value={filesQuery.data?.total ?? "—"} detail={`${unmatched} unmatched`} />
           <MetricCard label="Active Jobs" value={jobsQuery.data?.active ?? "—"} detail="queued or processing" />
-          <MetricCard label="QC Pairs" value={qcQuery.data?.complete_pair_count ?? "—"} detail={`${outOfSpec} need review`} />
+          <MetricCard label="QC Injections" value={qcQuery.data?.qc_injection_count ?? "—"} detail={`${outOfSpec} need review`} />
           <MetricCard label="Needs Attention" value={attention} detail={attention ? "exceptions across your workspace" : "no current exceptions"} />
         </section>
         <section className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(280px,0.7fr)]">
@@ -96,9 +96,9 @@ export default function DashboardPage() {
             <CardContent className="grid gap-2">
               <Attention icon={failed ? AlertTriangle : CheckCircle2} label="Failed Processing Jobs" value={failed} href="/processing" />
               <Attention icon={unmatched ? AlertTriangle : CheckCircle2} label="Unmatched Raw Files" value={unmatched} href="/uploads" />
-              <Attention icon={outOfSpec ? AlertTriangle : CheckCircle2} label="QC Pairs Outside Limits" value={outOfSpec} href="/qc/hye" />
+              <Attention icon={outOfSpec ? AlertTriangle : CheckCircle2} label="QC Results Outside Limits" value={outOfSpec} href="/qc" />
               {isOperator ? <div className="mt-2 grid grid-cols-2 gap-2"><Button asChild variant="secondary"><Link to="/monitoring"><Activity className="h-4 w-4" />Monitoring</Link></Button><Button asChild variant="secondary"><Link to="/admin/nodes?view=compute&type=processor"><Server className="h-4 w-4" />Processors</Link></Button></div> : null}
-              <Button asChild variant="ghost" className="justify-start"><Link to="/qc/hye"><Microscope className="h-4 w-4" />Open QC Workspace</Link></Button>
+              <Button asChild variant="ghost" className="justify-start"><Link to="/qc"><Microscope className="h-4 w-4" />Open QC Workspace</Link></Button>
             </CardContent>
           </Card>
         </section>

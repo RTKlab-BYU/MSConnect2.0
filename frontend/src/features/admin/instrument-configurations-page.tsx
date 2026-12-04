@@ -168,7 +168,7 @@ export default function InstrumentConfigurationsPage() {
       <PageHero
         eyebrow="Facility operations"
         title="LC-MS setups"
-        description="Register the facility’s instruments and maintain the LC method and MS pairing used by acquisition worklists. Each watcher stays attached to its configured MS; LC method changes are captured on each managed setup."
+        description="Register instruments and maintain the LC-MS setups used by projects and worklists. Acquisition agents are assigned only to the MS computer; project and worklist records capture the LC setup and method used for each acquisition."
         actions={<Button asChild variant="secondary"><Link to="/admin">Administration overview</Link></Button>}
       />
       <AdminTabs />
@@ -195,18 +195,19 @@ export default function InstrumentConfigurationsPage() {
       ) : null}
 
       <Card>
-        <CardHeader><CardTitle>Watcher MS assignment</CardTitle><CardDescription>Each watcher computer is pinned to one MS. Administrators update the assignment; acquisition worklists must use a setup with the same MS.</CardDescription></CardHeader>
+        <CardHeader><CardTitle>Acquisition agent MS assignment</CardTitle><CardDescription>Each acquisition computer is assigned to the mass spectrometer it runs. LC setup and method are selected for the project or worklist and do not change the computer assignment.</CardDescription></CardHeader>
         <CardContent className="grid gap-3">
           {acquisitionAgentsQuery.data?.results.length ? acquisitionAgentsQuery.data.results.map((agent) => (
-            <WatcherMsAssignment key={agent.id} agent={agent} instruments={instruments} canEdit={Boolean(isAdmin)} onSaved={() => queryClient.invalidateQueries({ queryKey: ["acquisition-agents"] })} />
-          )) : <p className="text-sm text-muted-foreground">{acquisitionAgentsQuery.isLoading ? "Loading watchers…" : "No watchers are registered yet."}</p>}
+            <AcquisitionAgentMsAssignment key={agent.id} agent={agent} instruments={instruments} canEdit={Boolean(isAdmin)} onSaved={() => queryClient.invalidateQueries({ queryKey: ["acquisition-agents"] })} />
+          )) : <p className="text-sm text-muted-foreground">{acquisitionAgentsQuery.isLoading ? "Loading acquisition agents…" : "No acquisition agents are registered yet."}</p>}
           {acquisitionAgentsQuery.isError ? <p role="alert" className="text-sm text-destructive">{acquisitionAgentsQuery.error.message}</p> : null}
         </CardContent>
       </Card>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+      <div className={isAdmin ? "grid items-start gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]" : "grid items-start gap-4"}>
+        {isAdmin ? (
         <Card>
-          <CardHeader><CardTitle>{editingId ? "Edit LC-MS setup" : "Add an LC-MS setup"}</CardTitle><CardDescription>Link the correct LC, method, and fixed MS to keep the acquisition configuration explicit.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>{editingId ? "Edit LC-MS setup" : "Add an LC-MS setup"}</CardTitle><CardDescription>Admins maintain these LC method settings. Saved settings remain in place for projects and worklists until an admin changes them.</CardDescription></CardHeader>
           <CardContent>
             {facilities.length ? (
               <form className="grid gap-3" onSubmit={submitConfiguration}>
@@ -225,16 +226,17 @@ export default function InstrumentConfigurationsPage() {
             ) : <p className="text-sm text-muted-foreground">No facility is available in your access scope.</p>}
           </CardContent>
         </Card>
+        ) : null}
 
         <Card>
-          <CardHeader><CardTitle>Managed setups</CardTitle><CardDescription>Active setups are available to the worklist builder. New configurations are saved with acquisitions.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Managed setups</CardTitle><CardDescription>Active setups can be selected for a project or worklist. Acquisition metadata records the chosen LC-MS setup and method.</CardDescription></CardHeader>
           <CardContent className="grid gap-3">
             {configurationsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading setups…</p> : configurations.length ? configurations.map((configuration) => {
               const lc = instrumentById.get(String(configuration.lc_instrument));
               const ms = instrumentById.get(String(configuration.ms_instrument));
               return <div key={configuration.id} className="grid min-w-0 gap-3 rounded-lg border p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
                 <div className="min-w-0"><div className="break-words font-semibold">{configuration.name}</div><div className="mt-1 break-words text-sm text-muted-foreground">{configuration.method_name || "Method name missing"} · {configuration.active ? "Active" : "Inactive"}</div><div className="mt-2 grid gap-1 break-words text-xs text-muted-foreground"><span>LC: {lc?.nickname ?? "Not assigned"}{configuration.column_description ? ` · ${configuration.column_description}` : ""}</span><span>MS: {ms?.nickname ?? "Not assigned"}</span>{configuration.gradient_description ? <span>Gradient: {configuration.gradient_description}</span> : null}</div></div>
-                <Button type="button" variant="secondary" size="sm" onClick={() => editConfiguration(configuration)}>Edit</Button>
+                {isAdmin ? <Button type="button" variant="secondary" size="sm" onClick={() => editConfiguration(configuration)}>Edit</Button> : null}
               </div>;
             }) : <p className="text-sm text-muted-foreground">No LC-MS setups are configured yet.</p>}
             {configurationsQuery.isError ? <p role="alert" className="text-sm text-destructive">{configurationsQuery.error.message}</p> : null}
@@ -245,7 +247,7 @@ export default function InstrumentConfigurationsPage() {
   );
 }
 
-function WatcherMsAssignment({
+function AcquisitionAgentMsAssignment({
   agent,
   instruments,
   canEdit,
@@ -262,7 +264,7 @@ function WatcherMsAssignment({
 
   return (
     <div className="grid min-w-0 gap-3 rounded-lg border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,auto)_auto] sm:items-center">
-      <div className="min-w-0"><div className="break-words font-semibold">{agent.name}</div><div className="text-xs text-muted-foreground">{agent.active ? "Active watcher" : "Inactive watcher"} · Current MS: {agent.ms_instrument_name || "Unassigned"}</div></div>
+      <div className="min-w-0"><div className="break-words font-semibold">{agent.name}</div><div className="text-xs text-muted-foreground">{agent.active ? "Active acquisition agent" : "Inactive acquisition agent"} · Current MS: {agent.ms_instrument_name || "Unassigned"}</div></div>
       {canEdit ? <select aria-label={`MS assigned to ${agent.name}`} className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value={none}>Unassigned</option>{msInstruments.map((instrument) => <option key={instrument.id} value={instrument.id}>{instrument.nickname}</option>)}</select> : <span className="text-sm text-muted-foreground">Admin managed</span>}
       {canEdit ? <Button type="button" variant="secondary" size="sm" disabled={mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? "Saving…" : "Save MS"}</Button> : null}
       {mutation.isError ? <p role="alert" className="text-sm text-destructive sm:col-span-3">{mutation.error.message}</p> : null}

@@ -39,7 +39,7 @@ import { completeDirectUploadSession, createDirectUploadSession } from "@/lib/ap
 import { formatBytes, formatDate } from "@/lib/format";
 import { useUploadStore, type UploadFileRecord } from "@/store/upload-store";
 
-type DeliveryMode = "watcher" | "direct";
+type DeliveryMode = "acquisition_agent" | "direct";
 
 function uploadStatusToBadge(status: UploadFileRecord["state"]) {
   if (status === "complete") return "succeeded";
@@ -71,19 +71,19 @@ async function sha256(file: File) {
 }
 
 function deliveryModeLabel(mode: DeliveryMode) {
-  return mode === "watcher" ? "Watcher inbox" : "Managed raw";
+  return mode === "acquisition_agent" ? "Acquisition agent inbox" : "Managed raw";
 }
 
 function sessionDeliveryMode(session: { metadata: Record<string, unknown> }) {
   const mode = String(session.metadata?.delivery_mode ?? "direct").toLowerCase();
-  return mode === "watcher" ? "watcher" : "direct";
+  return ["acquisition_agent", "watcher"].includes(mode) ? "acquisition_agent" : "direct";
 }
 
-export default function WatcherPage() {
+export default function AcquisitionAgentPage() {
   const [searchParams] = useSearchParams();
   const initialProjectId = searchParams.get("project") ?? "";
   const initialRunId = searchParams.get("run") ?? "none";
-  const initialDeliveryMode = searchParams.get("delivery") === "direct" ? "direct" : "watcher";
+  const initialDeliveryMode = searchParams.get("delivery") === "direct" ? "direct" : "acquisition_agent";
   const inputRef = useRef<HTMLInputElement>(null);
   const fileObjectsRef = useRef(new Map<string, File>());
   const [projectId, setProjectId] = useState(initialProjectId);
@@ -223,12 +223,12 @@ export default function WatcherPage() {
 
   return (
     <div className="grid gap-4">
-      <Breadcrumbs items={[{ label: "Watcher" }]} />
+      <Breadcrumbs items={[{ label: "Acquisition agent" }]} />
 
       <PageHero
         eyebrow="Real-time ingest"
-        title="Watcher console"
-        description="Stream files into the watcher inbox for immediate handoff, or switch to managed raw storage when you want the browser to finish the ingest path directly."
+        title="Acquisition agent console"
+        description="Stream files into the acquisition agent inbox for handoff, or switch to managed raw storage when you want the browser to finish the ingest path directly."
         actions={
           selectedProject ? (
             <>
@@ -266,7 +266,7 @@ export default function WatcherPage() {
       <Card className="overflow-hidden">
         <CardHeader className="border-b bg-secondary/20">
           <CardTitle>Stream files</CardTitle>
-          <CardDescription>Select a project, decide where the file lands, and push it through the watcher or raw-storage path.</CardDescription>
+          <CardDescription>Select a project, decide where the file lands, and push it through the acquisition agent or raw-storage path.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 p-5">
           <input
@@ -326,7 +326,7 @@ export default function WatcherPage() {
                 <SelectValue placeholder="Select a delivery mode" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="watcher">Watcher inbox</SelectItem>
+                <SelectItem value="acquisition_agent">Acquisition agent inbox</SelectItem>
                 <SelectItem value="direct">Managed raw</SelectItem>
               </SelectContent>
             </Select>
@@ -348,8 +348,8 @@ export default function WatcherPage() {
               <div className="text-[11px] font-black uppercase tracking-[0.16em] text-muted-foreground">Delivery mode</div>
               <div className="mt-2 text-sm font-semibold">{deliveryModeLabel(deliveryMode)}</div>
               <p className="mt-1 text-sm text-muted-foreground">
-                {deliveryMode === "watcher"
-                  ? "The assembled file will stop in the incoming watcher inbox so the watcher agent can import it later."
+                {deliveryMode === "acquisition_agent"
+                  ? "The assembled file will stop in the incoming acquisition inbox so the acquisition agent can import it later."
                   : "The browser completes the ingest path immediately and writes directly to managed raw storage."}
               </p>
             </div>
@@ -475,7 +475,7 @@ export default function WatcherPage() {
                       <div>
                         {matchedRun ? <Link className="font-semibold text-primary underline decoration-dotted underline-offset-4" to={`/projects/${selectedProjectId}/samples/${matchedRun.sample.id}`}>{session.filename}</Link> : <div className="font-semibold">{session.filename}</div>}
                         <div className="text-sm text-muted-foreground">
-                          {formatBytes(session.size_bytes)} · {deliveryModeLabel(mode === "watcher" ? "watcher" : "direct")} · updated {formatDate(session.updated_at)}
+                          {formatBytes(session.size_bytes)} · {deliveryModeLabel(mode === "acquisition_agent" ? "acquisition_agent" : "direct")} · updated {formatDate(session.updated_at)}
                         </div>
                       </div>
                       <StatusBadge status={sessionStatusToBadge(session.status)} />
@@ -501,7 +501,7 @@ export default function WatcherPage() {
           <Card>
             <CardHeader>
               <CardTitle>System data</CardTitle>
-              <CardDescription>Watcher and processor health, plus readiness details for the current workspace.</CardDescription>
+              <CardDescription>Acquisition agent and processor health, plus readiness details for the current workspace.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
               <div className="rounded-2xl border bg-background/60 p-4">
@@ -582,7 +582,7 @@ export default function WatcherPage() {
         <CardContent className="grid gap-3 md:grid-cols-3">
           <div className="rounded-2xl border bg-background/60 p-4 text-sm">
             <div className="font-semibold">1. Stream</div>
-            <p className="mt-1 text-muted-foreground">Files enter the watcher from the browser or a watched inbox.</p>
+            <p className="mt-1 text-muted-foreground">Files enter the acquisition agent from the browser or an instrument inbox.</p>
           </div>
           <div className="rounded-2xl border bg-background/60 p-4 text-sm">
             <div className="font-semibold">2. Process</div>

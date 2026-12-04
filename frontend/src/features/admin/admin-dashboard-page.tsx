@@ -61,6 +61,12 @@ const featureLinks = [
     icon: Server,
   },
   {
+    title: "Storage & Archives",
+    description: "Server capacity, project archive coverage, backup copies, cold-storage setup, and connected collection nodes.",
+    href: "/admin/storage",
+    icon: Server,
+  },
+  {
     title: "Monitoring",
     description: "Operational snapshots for queues, raw files, and node heartbeat trends.",
     href: "/monitoring",
@@ -68,14 +74,14 @@ const featureLinks = [
   },
   {
     title: "QC Workspace",
-    description: "HYE pairs, QC overview, and exception review.",
+    description: "QC standards, configured analyses, and run review.",
     href: "/qc",
     icon: Microscope,
   },
   {
-    title: "Watcher",
+    title: "Acquisition agent",
     description: "Direct upload sessions, raw-file storage registration, and file intake checks.",
-    href: "/admin/nodes?view=compute&type=watcher",
+    href: "/admin/nodes?view=compute&type=acquisition_agent",
     icon: FileUp,
   },
   {
@@ -173,10 +179,10 @@ const processorBootProfiles = [
 const readinessCommands = [
   "curl -f http://localhost:8080/healthz/",
   "curl -f http://localhost:8080/readyz/",
-  "docker compose run --rm watcher python manage.py check_agent_runtime --role watcher --write-test",
+  "docker compose run --rm acquisition-agent python manage.py check_agent_runtime --role acquisition_agent --write-test",
   "docker compose run --rm processor python manage.py check_agent_runtime --role processor --engine processor --write-test",
   "docker compose exec web python manage.py create_e2e_smoke_fixture --code E2E-SMOKE",
-  "docker compose run --rm watcher python manage.py run_watcher_agent --once --match-run-by-name",
+  "docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --once --match-run-by-name",
   "docker compose run --rm processor python manage.py run_processor_agent --once",
   "docker compose exec web python manage.py verify_e2e_smoke_fixture --code E2E-SMOKE",
 ];
@@ -314,7 +320,7 @@ export default function AdminDashboardPage() {
   });
   const redNodes = nodes.filter((node) => node.health === "red").length;
   const yellowNodes = nodes.filter((node) => node.health === "yellow").length;
-  const engineRows = summarizeEngines(nodes.filter((node) => node.node_type.toLowerCase() !== "watcher"));
+  const engineRows = summarizeEngines(nodes.filter((node) => !["watcher", "acquisition_agent"].includes(node.node_type.toLowerCase())));
   const systemStatus = systemHealth?.status ?? (redNodes || (jobsQuery.data?.failed ?? 0) > 0 ? "red" : yellowNodes ? "yellow" : "green");
   const healthAlerts = systemHealth?.alerts ?? [];
   const readinessEntries = Object.entries((systemHealth?.readiness ?? {}) as Record<string, ReadinessEntry>);
@@ -336,7 +342,7 @@ export default function AdminDashboardPage() {
       <PageHero
         eyebrow="System administration"
         title="Admin dashboard"
-        description="System-wide operations across projects, watcher intake, raw storage, processing, QC, system readiness, and node health."
+        description="System-wide operations across projects, acquisition-agent intake, raw storage, processing, QC, system readiness, and node health."
         actions={
           <>
             <Button asChild variant="secondary">
@@ -356,7 +362,7 @@ export default function AdminDashboardPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle>System warnings</CardTitle>
-              <CardDescription>Persistent health checks for Django, storage, watcher nodes, processor nodes, and backlog pressure.</CardDescription>
+              <CardDescription>Persistent health checks for Django, storage, acquisition agents, processor nodes, and backlog pressure.</CardDescription>
             </div>
             <StatusBadge status={healthBadgeStatus(systemStatus)} />
           </div>
@@ -518,7 +524,7 @@ export default function AdminDashboardPage() {
           <div className="grid gap-3">
             <ReadinessStep title="Web" detail="/healthz proves Django is serving; /readyz checks database and storage roots." />
             <ReadinessStep title="Node connections" detail="Runtime checks validate DNS, TCP, node key role, API ping, and shared storage." />
-            <ReadinessStep title="Smoke" detail="Create a small fixture, let watcher import it, let processor complete it, then verify artifacts." />
+            <ReadinessStep title="Smoke" detail="Create a small fixture, let the acquisition agent import it, let the processor complete it, then verify artifacts." />
           </div>
           <pre className="max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs text-slate-100"><code>{readinessCommands.join("\n")}</code></pre>
         </CardContent>
@@ -540,7 +546,7 @@ export default function AdminDashboardPage() {
         <Card>
           <CardHeader>
               <CardTitle>Live Processor Health</CardTitle>
-              <CardDescription>Processing workers only. Watcher health has its own administration tab.</CardDescription>
+              <CardDescription>Processing workers only. Acquisition agent health has its own administration tab.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
             {engineRows.map((engine) => (
