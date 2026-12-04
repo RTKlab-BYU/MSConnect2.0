@@ -653,6 +653,16 @@ export default function ProjectWorkspacePage() {
           <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "worklists")} label="Acquisition schedule" complete={runs.some((row) => row.worklist_entry_id)} detail={runs.some((row) => row.worklist_entry_id) ? "Schedule available" : "No schedule linked"} />
           <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "acquisition")} label="Running / acquired" complete={runs.some((row) => ["acquired", "imported", "processed"].includes(row.run.status))} detail={`${runs.filter((row) => ["acquired", "imported", "processed"].includes(row.run.status)).length} of ${runs.length} runs acquired`} />
         </LifecycleStage>
+        <LifecycleStage title="Analysis" number="03" description="Processing and quality review">
+          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "processing")} label="DIA-NN processing" complete={runs.some((row) => Boolean(row.processing_job))} detail={`${runs.filter((row) => Boolean(row.processing_job)).length} runs with processing jobs`} />
+          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "qc")} label="QC review" complete={runs.some((row) => row.raw_file)} detail={`${runs.filter((row) => row.raw_file).length} raw files ready for QC`} />
+          <LifecycleItem label="Analysis outputs" complete={runs.some((row) => row.stats.reported_protein_count > 0)} detail={runs.some((row) => row.stats.reported_protein_count > 0) ? "Protein results are available" : "Results appear after processing"} />
+        </LifecycleStage>
+        <LifecycleStage title="Publish" number="04" description="Prepare outputs for sharing">
+          <LifecycleItem label="Figures" complete={false} detail="Review figures before sharing" />
+          <LifecycleItem label="Findings summary" complete={Boolean(findingsQuery.data)} detail={findingsQuery.data ? "Findings workspace ready" : "Add and review project findings"} />
+          <LifecycleItem label="Publish to PRIDE" complete={false} detail="Publishing integration is planned" />
+        </LifecycleStage>
       </section>
       </> : null}
 
@@ -988,7 +998,7 @@ export default function ProjectWorkspacePage() {
       </> : null}
 
       {assistantOpen ? <aside className="fixed inset-y-16 right-3 z-40 flex w-[min(420px,calc(100vw-1.5rem))] flex-col shadow-xl" aria-label="Project assistant chat">
-        <ProjectAssistantPanel projectId={projectId} compact />
+        <ProjectAssistantPanel projectId={projectId} compact onClose={() => setAssistantOpen(false)} />
       </aside> : null}
 
       {activeSection === "worklists" ? <>

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Bot, Copy, Plus, Send } from "lucide-react";
+import { Bot, Copy, Plus, Send, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import {
 import { queryClient } from "@/lib/api/query-client";
 import { FINDINGS_WORKFLOW_COMMANDS } from "@/features/projects/findings-workflow-commands";
 
-export function ProjectAssistantPanel({ projectId, compact = false }: { projectId: number; compact?: boolean }) {
+export function ProjectAssistantPanel({ projectId, compact = false, onClose }: { projectId: number; compact?: boolean; onClose?: () => void }) {
   const [threadId, setThreadId] = useState<number | null>(null);
   const [modelIndex, setModelIndex] = useState(0);
   const [draft, setDraft] = useState("");
@@ -61,12 +61,15 @@ export function ProjectAssistantPanel({ projectId, compact = false }: { projectI
   return (
     <Card className={compact ? "flex h-full min-h-0 flex-col overflow-hidden" : undefined}>
       <CardHeader className={compact ? "shrink-0" : undefined}>
-        <div className="flex items-start gap-3">
-          <div className="rounded-xl bg-primary/10 p-2 text-primary"><Bot className="h-5 w-5" /></div>
-          <div>
-            <CardTitle>Project assistant</CardTitle>
-            <CardDescription className={compact ? "line-clamp-2" : undefined}>Private to your account. It can explain the project snapshot, but cannot change records, edit files, run statistics, or execute Findings Workflow commands.</CardDescription>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="rounded-xl bg-primary/10 p-2 text-primary"><Bot className="h-5 w-5" /></div>
+            <div className="min-w-0">
+              <CardTitle>Project assistant</CardTitle>
+              <CardDescription className={compact ? "line-clamp-2" : undefined}>Private to your account. It can explain the project snapshot, but cannot change records, edit files, run statistics, or execute Findings Workflow commands.</CardDescription>
+            </div>
           </div>
+          {compact && onClose ? <Button type="button" variant="ghost" size="icon" aria-label="Close assistant chat" title="Close assistant chat" onClick={onClose}><X className="h-4 w-4" /></Button> : null}
         </div>
       </CardHeader>
       <CardContent className={`grid min-h-0 flex-1 gap-4 ${compact ? "grid-rows-[auto_minmax(0,1fr)] overflow-hidden" : "lg:grid-cols-[220px_minmax(0,1fr)]"}`}>
