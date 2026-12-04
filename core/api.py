@@ -66,6 +66,7 @@ from core.services.worklist_generation import (
     WorklistGenerationError,
     generate_vendor_worklists,
     generated_worklist_rows,
+    name_generated_worklists,
     namespace_generated_worklist,
     validate_generated_hye_pairs,
 )
@@ -6026,6 +6027,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 destination.write(chunk)
         try:
             generated = generate_vendor_worklists(input_path, output_directory)
+            generated = name_generated_worklists(generated, project.code)
             rows = generated_worklist_rows(generated)
             experiment_name = str(request.data.get("experiment_name") or "Generated acquisition").strip()
             worklist_name = str(request.data.get("worklist_name") or generated.ms_path.stem).strip()
@@ -8390,7 +8392,10 @@ class AcquisitionWorklistViewSet(AuthenticatedModelViewSet):
         path = (root / relative_directory / Path(filename).name).resolve()
         if root not in path.parents or not path.is_file():
             raise ValidationError({"worklist": "The generated artifact is unavailable."})
-        return FileResponse(path.open("rb"), as_attachment=True, filename=path.name, content_type="text/csv")
+        project_code = worklist.experiment.project.code
+        filename_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", project_code).strip("_-") or worklist.name
+        download_name = f"{filename_stem}_{export_type}.csv"
+        return FileResponse(path.open("rb"), as_attachment=True, filename=download_name, content_type="text/csv")
 
 
 class HyeTargetProfileViewSet(AuthenticatedModelViewSet):

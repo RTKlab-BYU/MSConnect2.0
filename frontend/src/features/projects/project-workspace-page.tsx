@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { BarChart3, BrainCircuit, CheckCircle2, Copy, FileUp, FolderKanban, RefreshCw, Save, Settings2, UsersRound } from "lucide-react";
+import { BarChart3, BrainCircuit, CheckCircle2, Copy, Download, FileUp, FolderKanban, RefreshCw, Save, Settings2, UsersRound } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -21,6 +21,7 @@ import {
   validateWorklistTags,
 } from "@/features/projects/worklist-import";
 import {
+  fetchAcquisitions,
   fetchCurrentUser,
   fetchFileMatchExceptions,
   fetchExperiment,
@@ -35,6 +36,8 @@ import {
   fetchQcStandards,
   fetchProcessingJobs,
   fetchRawFiles,
+  downloadGeneratedWorklist,
+  downloadWorklist,
   indexFindingsWorkspace,
   importProjectWorklist,
   prepareFindingsWorkspace,
@@ -51,7 +54,7 @@ import {
 } from "@/lib/api/queries";
 import { queryClient } from "@/lib/api/query-client";
 import { formatBytes, formatDate } from "@/lib/format";
-import type { AnalysisBatch, FileMatchException, FindingsWorkspace, ProjectResearcherRun, RawFile, WorklistImportRow } from "@/lib/api/types";
+import type { AcquisitionWorklist, AnalysisBatch, FileMatchException, FindingsWorkspace, ProjectResearcherRun, RawFile, WorklistImportRow } from "@/lib/api/types";
 import { isOperatorRole } from "@/lib/ui-surface";
 
 const runStatusOptions = ["planned", "acquired", "imported", "processed", "failed"] as const;
@@ -64,6 +67,17 @@ function runProgressStatus(row: ProjectResearcherRun): string {
   if (row.processing_job?.status) return row.processing_job.status;
   if (row.raw_file?.status === "imported") return "uploaded";
   return row.raw_file?.status || row.run.status;
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 type EditDraft = {
@@ -112,6 +126,8 @@ export default function ProjectWorkspacePage() {
   const [workspaceMode, setWorkspaceMode] = useState<"personal" | "shared">("personal");
   const [dataStrategy, setDataStrategy] = useState<"manifest" | "symlink">("manifest");
   const [rerunNotice, setRerunNotice] = useState("");
+  const [worklistDownload, setWorklistDownload] = useState<{ id: number; kind: "ms" | "lc" } | null>(null);
+  const [worklistDownloadError, setWorklistDownloadError] = useState("");
   const [analysisExecutor, setAnalysisExecutor] = useState<"local" | "slurm">("local");
   const [analysisOrganism, setAnalysisOrganism] = useState("metadata");
   const [speclibMode, setSpeclibMode] = useState<"reuse" | "rebuild" | "custom">("reuse");
@@ -128,6 +144,17 @@ export default function ProjectWorkspacePage() {
     queryFn: () => fetchProjectResearcherStatus(projectId, statusParams),
     enabled: Number.isFinite(projectId),
     refetchInterval: activeSection === "qc" ? 5_000 : 30_000,
+  });
+  const worklistParams = {
+    project: projectId,
+    ...(isExperimentRoute ? { experiment: experimentId } : {}),
+    page: 1,
+    page_size: 100,
+  };
+  const worklistsQuery = useQuery({
+    queryKey: queryKeys.acquisitions(worklistParams),
+    queryFn: () => fetchAcquisitions(worklistParams),
+    enabled: Number.isFinite(projectId) && activeSection === "worklists",
   });
   const qcStandardsQuery = useQuery({
     queryKey: queryKeys.qcStandards({ active: "true" }),
@@ -185,6 +212,7 @@ export default function ProjectWorkspacePage() {
   const experiments = experimentsQuery.data?.results ?? [];
   const runs = useMemo(() => data?.runs ?? [], [data?.runs]);
   const visibleRuns = runs.slice((runPage - 1) * 50, runPage * 50);
+  const worklists = worklistsQuery.data?.results ?? [];
   const qcStandards = qcStandardsQuery.data?.results ?? [];
   const selectedRun = runs.find((row) => row.run.id === selectedRunId) ?? runs[0];
   const readyToProcess = runs.filter((row) => row.raw_file && !row.processing_job);
@@ -215,6 +243,27 @@ export default function ProjectWorkspacePage() {
       : "Loading experiment."
     : project?.title ?? "Retrieving project status.";
 
+  async function downloadWorklistCsv(worklist: AcquisitionWorklist, kind: "ms" | "lc") {
+    setWorklistDownload({ id: worklist.id, kind });
+    setWorklistDownloadError("");
+    const artifacts = worklist.metadata?.generator_artifacts;
+    const artifactFilename = artifacts && typeof artifacts === "object"
+      ? (artifacts as Record<string, unknown>)[`${kind}_filename`]
+      : undefined;
+    const hasGeneratedArtifact = typeof artifactFilename === "string" && artifactFilename.length > 0;
+    try {
+      const blob = hasGeneratedArtifact
+        ? await downloadGeneratedWorklist(worklist.id, kind)
+        : await downloadWorklist(worklist.id, kind);
+      const stem = (project?.code || worklist.name).replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "") || "worklist";
+      downloadBlob(blob, `${stem}_${kind}.csv`);
+    } catch (error) {
+      setWorklistDownloadError(error instanceof Error ? error.message : `The ${kind.toUpperCase()} worklist could not be downloaded.`);
+    } finally {
+      setWorklistDownload(null);
+    }
+  }
+
   const importMutation = useMutation({
     mutationFn: () =>
       importProjectWorklist(projectId, {
@@ -229,6 +278,7 @@ export default function ProjectWorkspacePage() {
       await queryClient.invalidateQueries({ queryKey: statusQueryKey });
       await queryClient.invalidateQueries({ queryKey: preflightQueryKey });
       await queryClient.invalidateQueries({ queryKey: queryKeys.projectExperiments(projectId) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.acquisitions(worklistParams) });
       setWorklistOpen(false);
       setMsWorklistFile(null);
       setMsWorklistRows([]);
@@ -837,6 +887,42 @@ export default function ProjectWorkspacePage() {
 
       {activeSection === "worklists" ? <>
       {rerunNotice ? <div className="rounded-md bg-success/10 px-4 py-3 text-sm text-success">{rerunNotice}</div> : null}
+      <Card>
+        <CardHeader>
+          <CardTitle>Saved worklists</CardTitle>
+          <CardDescription>Download the MS and LC CSV files saved with each project worklist.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3">
+          {worklistDownloadError ? <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{worklistDownloadError}</div> : null}
+          {worklistsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading saved worklists…</p> : null}
+          {worklistsQuery.isError ? <p className="text-sm text-destructive">Saved worklists could not be loaded.</p> : null}
+          {worklists.map((worklist) => (
+            <div key={worklist.id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="min-w-0">
+                  <div className="truncate font-semibold" title={worklist.name}>{worklist.name}</div>
+                  <div className="text-xs text-muted-foreground">Updated {formatDate(worklist.updated_at)} · revision {worklist.revision}</div>
+                </div>
+                <StatusBadge status={worklist.status} />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(["ms", "lc"] as const).map((kind) => {
+                  const isDownloading = worklistDownload?.id === worklist.id && worklistDownload.kind === kind;
+                  return (
+                    <Button key={kind} type="button" size="sm" variant="secondary" disabled={Boolean(worklistDownload)} onClick={() => void downloadWorklistCsv(worklist, kind)}>
+                      <Download className="h-3.5 w-3.5" />
+                      {isDownloading ? "Downloading…" : `Download ${kind.toUpperCase()} CSV`}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {!worklistsQuery.isLoading && !worklistsQuery.isError && !worklists.length ? (
+            <div className="rounded-md border border-dashed p-5 text-center text-sm text-muted-foreground">No saved worklists yet. Generate or import one to add downloads here.</div>
+          ) : null}
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader><CardTitle>DIA-NN setup review</CardTitle><CardDescription>Check organism, reference availability, and sample-type presets before analysis. This review is advisory; acquisition and worklist use can continue.</CardDescription></CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 text-sm">

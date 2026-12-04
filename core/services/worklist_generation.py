@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -224,3 +224,21 @@ def generate_vendor_worklists(input_path: Path, output_directory: Path) -> Gener
         replicate_numbers=tuple(int(value) for value in replicate_numbers),
         condition_types=tuple(str(value) for value in condition_types),
     )
+
+
+def name_generated_worklists(generated: GeneratedWorklist, project_code: str) -> GeneratedWorklist:
+    """Name generated CSVs from the owning project instead of the workbook's B1 cell."""
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(project_code)).strip("_-")
+    if not stem:
+        raise WorklistGenerationError("A project code is required to name generated worklists.")
+
+    ms_path = generated.output_directory / f"{stem}_ms.csv"
+    lc_path = generated.output_directory / f"{stem}_lc.csv"
+    try:
+        if generated.ms_path != ms_path:
+            generated.ms_path.replace(ms_path)
+        if generated.lc_path != lc_path:
+            generated.lc_path.replace(lc_path)
+    except OSError as exc:
+        raise WorklistGenerationError(f"Could not rename generated worklist CSVs for project {stem}: {exc}") from exc
+    return replace(generated, ms_path=ms_path, lc_path=lc_path)

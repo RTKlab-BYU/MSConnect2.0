@@ -946,12 +946,16 @@ class ApiPermissionTests(TestCase):
             self.assertEqual(response.data["generator"]["run_count"], 1)
             self.assertTrue(WorklistEntry.objects.filter(worklist__name="Generated plate", expected_filename="run_001.raw").exists())
             stored_worklist = AcquisitionWorklist.objects.get(pk=response.data["worklist"]["id"])
-            self.assertTrue((Path(temporary_directory) / "generated-worklists" / str(self.project_a.id) / "plate_LC.csv").is_file())
+            self.assertEqual(response.data["generator"]["ms_csv"], f"{self.project_a.code}_ms.csv")
+            self.assertEqual(response.data["generator"]["lc_csv"], f"{self.project_a.code}_lc.csv")
+            self.assertTrue((Path(temporary_directory) / "generated-worklists" / str(self.project_a.id) / f"{self.project_a.code}_ms.csv").is_file())
+            self.assertTrue((Path(temporary_directory) / "generated-worklists" / str(self.project_a.id) / f"{self.project_a.code}_lc.csv").is_file())
             self.assertEqual(stored_worklist.metadata["generator_artifacts"]["directory"], f"generated-worklists/{self.project_a.id}")
             generated_lc = self.client.get(
                 f"/api/acquisition-worklists/{response.data['worklist']['id']}/generated-csv/?export_format=lc"
             )
             self.assertEqual(generated_lc.status_code, 200)
+            self.assertIn(f'{self.project_a.code}_lc.csv', generated_lc["Content-Disposition"])
             self.assertIn("run_001.raw", b"".join(generated_lc.streaming_content).decode())
 
     def test_imported_hye_worklist_persists_queryable_pairs_and_profile_snapshot(self):
