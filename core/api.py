@@ -56,7 +56,7 @@ from core.services.lifecycle import (
     update_worklist_status_for_run,
 )
 from core.services.notifications import send_notification
-from core.services.organism_references import organism_selection
+from core.services.organism_references import organism_selection, resolve_project_fasta
 from core.services.processing_routing import (
     is_spectra_conversion_job,
     job_dependencies_satisfied,
@@ -3991,6 +3991,14 @@ class AnalysisPresetViewSet(AuthenticatedModelViewSet):
         return queryset
 
 
+def _can_manage_project_diann(user, project):
+    return bool(
+        is_admin(user)
+        or project.owner_id == user.pk
+        or project.lab_id in set(active_lab_ids(user))
+    )
+
+
 class DiannPresetViewSet(AuthenticatedModelViewSet):
     queryset = DiannPreset.objects.select_related("project", "created_by")
     serializer_class = DiannPresetSerializer
@@ -4014,24 +4022,24 @@ class DiannPresetViewSet(AuthenticatedModelViewSet):
         project = serializer.validated_data.get("project")
         if project is None and not is_admin(self.request.user):
             raise PermissionDenied("Only admins can create shared DIA-NN base presets.")
-        if project is not None and not is_admin(self.request.user) and project.owner_id != self.request.user.pk:
-            raise PermissionDenied("Only the project owner can create project DIA-NN presets.")
+        if project is not None and not _can_manage_project_diann(self.request.user, project):
+            raise PermissionDenied("Only a member of the project lab can create project DIA-NN presets.")
         serializer.save(created_by=self.request.user)
 
     def perform_update(self, serializer):
         project = serializer.instance.project
         if (project is None and not is_admin(self.request.user)) or (
-            project is not None and not is_admin(self.request.user) and project.owner_id != self.request.user.pk
+            project is not None and not _can_manage_project_diann(self.request.user, project)
         ):
-            raise PermissionDenied("Only the owner can edit this DIA-NN preset.")
+            raise PermissionDenied("Only admins can edit shared presets; project presets require project lab membership.")
         serializer.save()
 
     def perform_destroy(self, instance):
         project = instance.project
         if (project is None and not is_admin(self.request.user)) or (
-            project is not None and not is_admin(self.request.user) and project.owner_id != self.request.user.pk
+            project is not None and not _can_manage_project_diann(self.request.user, project)
         ):
-            raise PermissionDenied("Only the owner can remove this DIA-NN preset.")
+            raise PermissionDenied("Only admins can remove shared presets; project presets require project lab membership.")
         instance.delete()
 
 
@@ -6411,11 +6419,27 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             raise ValidationError({"experiment": "Experiment does not belong to this project."})
         return Response(self._build_diann_preflight(project, experiment=experiment))
 
+    @action(detail=True, methods=["post"], url_path="retrieve-uniprot-fasta")
+    def retrieve_uniprot_fasta(self, request, pk=None):
+        project = self.get_object()
+        if not _can_manage_project_diann(request.user, project):
+            raise PermissionDenied("Only members of the project lab can add project FASTA references.")
+        organisms = _normalize_organisms(request.data.get("organisms"))
+        experiment_id = _int_or_none(request.data.get("experiment"))
+        experiment = _resolve_experiment_for_project(project_id=project.id, experiment_id=experiment_id)
+        if experiment_id and experiment is None:
+            raise ValidationError({"experiment": "Experiment does not belong to this project."})
+        try:
+            asset = resolve_project_fasta(organisms=organisms, project=project, experiment=experiment, user=request.user)
+        except (OSError, ValueError) as exc:
+            raise ValidationError({"fasta": str(exc)}) from exc
+        return Response(ReferenceAssetSerializer(asset).data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=["patch"], url_path="diann-settings")
     def diann_settings(self, request, pk=None):
         project = self.get_object()
-        if not is_admin(request.user) and project.owner_id != request.user.pk:
-            raise PermissionDenied("Only the project owner can save DIA-NN settings.")
+        if not _can_manage_project_diann(request.user, project):
+            raise PermissionDenied("Only members of the project lab can save DIA-NN settings.")
         experiment = _resolve_experiment_for_project(
             project_id=project.id,
             experiment_id=_int_or_none(request.query_params.get("experiment") or request.data.get("experiment")),
@@ -6448,6 +6472,8 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         allowed_sample_types = {"real_sample", "qc_hye", "blank", "library"}
         if sample_type not in allowed_sample_types:
             raise ValidationError({"sample_type": "Choose real_sample, qc_hye, blank, or library."})
+        if sample_type == "qc_hye" and not is_admin(request.user):
+            raise PermissionDenied("QC / HYE DIA-NN settings are admin-managed and locked for project users.")
         if not isinstance(incoming, dict):
             raise ValidationError({"settings": "Settings must be a JSON object."})
         project_parameters = (worklist.metadata or {}).get("processing_plan") or pipeline.parameters or {}
@@ -8585,6 +8611,7 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
         asset_type = str(request.data.get("asset_type") or "").strip().lower()
         if asset_type not in {ReferenceAssetType.FASTA, ReferenceAssetType.SPECTRAL_LIBRARY}:
             raise ValidationError({"asset_type": "asset_type must be 'fasta' or 'spectral_library'."})
+        fasta_organisms = _normalize_organisms(request.data.get("organisms")) if asset_type == ReferenceAssetType.FASTA and request.data.get("organisms") else []
         filename = re.split(r"[/\\]", str(uploaded.name or ""))[-1]
         suffix = Path(filename).suffix.lower()
         allowed = {".fasta", ".fa", ".faa", ".fna"} if asset_type == ReferenceAssetType.FASTA else {".speclib", ".parquet", ".tsv", ".lib"}
@@ -8611,10 +8638,8 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
             project = project or experiment.project
         if scope == "experiment" and (project or experiment) and experiment is None:
             raise ValidationError({"experiment": "Experiment-scoped assets require an experiment."})
-        if project and not is_admin(request.user) and (
-            project.id not in set(accessible_project_ids(request.user)) or project.owner_id != request.user.pk
-        ):
-            raise PermissionDenied("Only the project owner can upload reference assets.")
+        if project and not _can_manage_project_diann(request.user, project):
+            raise PermissionDenied("Only members of the project lab can upload project reference assets.")
 
         root = Path(settings.PROCESSOR_SHARED_STORAGE_ROOT).resolve() / "reference-assets" / asset_type
         root.mkdir(parents=True, exist_ok=True)
@@ -8630,6 +8655,10 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
                         raise ValidationError({"file": f"File exceeds the {size_limit}-byte upload limit."})
                     digest.update(chunk)
                     temporary.write(chunk)
+            if asset_type == ReferenceAssetType.FASTA:
+                with open(temp_name, "rb") as fasta_file:
+                    if not fasta_file.read(1) == b">":
+                        raise ValidationError({"file": "The uploaded FASTA must begin with a FASTA header ('>')."})
             checksum = digest.hexdigest()
             destination_dir = root / checksum[:2]
             destination_dir.mkdir(parents=True, exist_ok=True)
@@ -8659,7 +8688,10 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
                 project=project,
                 experiment=experiment if scope == "experiment" else None,
                 scope=scope,
-                metadata={"content_type": uploaded.content_type or "application/octet-stream"},
+                metadata={
+                    "content_type": uploaded.content_type or "application/octet-stream",
+                    **({"organisms": fasta_organisms} if fasta_organisms else {}),
+                },
             )
         except Exception:
             if temp_name and os.path.exists(temp_name):

@@ -33,9 +33,19 @@ ALIASES = {
     "escherichia_coli": ("ecoli",),
     "saccharomyces_cerevisiae": ("yeast",),
     "homo_sapiens": ("human",),
+    "homo_sapien": ("human",),
+    "human_being": ("human",),
+    "humans": ("human",),
     "sus_scrofa": ("pig",),
+    "pigs": ("pig",),
+    "swine": ("pig",),
+    "porcine": ("pig",),
     "rattus_norvegicus": ("rat",),
+    "rats": ("rat",),
     "mus_musculus": ("mouse",),
+    "mice": ("mouse",),
+    "murine": ("mouse",),
+    "mus_musculus_mouse": ("mouse",),
 }
 
 

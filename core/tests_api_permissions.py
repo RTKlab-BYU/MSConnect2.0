@@ -1779,14 +1779,14 @@ class ApiPermissionTests(TestCase):
 
         response = self.client.patch(
             f"/api/projects/{self.project_a.id}/diann-settings/?experiment={experiment.id}",
-            {"sample_type": "qc_hye", "settings": {"q_value": 0.01, "matrices": True}},
+            {"sample_type": "real_sample", "settings": {"q_value": 0.01, "matrices": True}},
             format="json",
         )
 
         self.assertEqual(response.status_code, 200)
         pipeline.refresh_from_db()
-        self.assertEqual(pipeline.parameters["diann_sample_type_presets"]["qc_hye"]["tags"]["experimental"]["q_value"], 0.01)
-        self.assertNotIn("real_sample", pipeline.parameters["diann_sample_type_presets"])
+        self.assertEqual(pipeline.parameters["diann_sample_type_presets"]["real_sample"]["tags"]["experimental"]["q_value"], 0.01)
+        self.assertNotIn("qc_hye", pipeline.parameters["diann_sample_type_presets"])
 
     def test_direct_upload_session_issues_signed_urls_and_records_completion(self):
         self.client.force_authenticate(user=self.researcher)

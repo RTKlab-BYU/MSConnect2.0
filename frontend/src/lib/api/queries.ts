@@ -392,15 +392,25 @@ export function previewPreAcquisitionSetup(payload: PreAcquisitionSetupPayload):
   return postResource<PreAcquisitionSetupPreflightResponse>("/projects/pre-acquisition-preflight/", payload);
 }
 
-export function uploadReferenceAsset(file: File, assetType: "fasta" | "spectral_library", scope: "experiment" | "project") {
+export function uploadReferenceAsset(file: File, assetType: "fasta" | "spectral_library", scope: "experiment" | "project", projectId?: number, experimentId?: number, organisms?: string[]) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("asset_type", assetType);
   formData.append("scope", scope);
+  if (projectId) formData.append("project", String(projectId));
+  if (experimentId) formData.append("experiment", String(experimentId));
+  if (organisms?.length) formData.append("organisms", organisms.join(","));
   return uploadResource<{ id: number; filename: string; asset_type: string; checksum_sha256: string }>(
     "/reference-assets/upload/",
     formData,
   );
+}
+
+export function retrieveProjectUniProtFasta(projectId: number, organisms: string[], experimentId?: number) {
+  return postResource<ReferenceAsset>(`/projects/${projectId}/retrieve-uniprot-fasta/`, {
+    organisms,
+    ...(experimentId ? { experiment: experimentId } : {}),
+  });
 }
 
 export function fetchReferenceAssets(params?: ListParams) {

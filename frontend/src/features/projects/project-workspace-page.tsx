@@ -35,6 +35,8 @@ import {
   fetchDiannPresets,
   createDiannPreset,
   fetchReferenceAssets,
+  uploadReferenceAsset,
+  retrieveProjectUniProtFasta,
   fetchProjectDiannPreflight,
   fetchFindingsWorkspace,
   fetchQcStandards,
@@ -118,6 +120,36 @@ function parseSettings(raw: string): Record<string, unknown> {
   }
 }
 
+function organismsForReference(asset: { filename: string; metadata: Record<string, unknown> }): string[] {
+  const aliases: Record<string, string> = {
+    human: "human", "homo sapiens": "human", "homo_sapiens": "human", "homo sapien": "human",
+    mouse: "mouse", mice: "mouse", "mus musculus": "mouse", "mus_musculus": "mouse",
+    rat: "rat", rats: "rat", "rattus norvegicus": "rat", "rattus_norvegicus": "rat",
+    pig: "pig", pigs: "pig", "sus scrofa": "pig", "sus_scrofa": "pig",
+    yeast: "yeast", "saccharomyces cerevisiae": "yeast", "saccharomyces_cerevisiae": "yeast",
+    ecoli: "ecoli", "e. coli": "ecoli", "escherichia coli": "ecoli", "escherichia_coli": "ecoli",
+  };
+  const source = asset.metadata.organisms ?? asset.metadata.organism ?? asset.filename;
+  const values = Array.isArray(source) ? source : String(source).split(/[,;+]/);
+  return [...new Set(values.map((value) => {
+    const token = String(value).trim().toLowerCase().replace(/\.(fasta|fa|faa|fna)(\.gz)?$/, "").replace(/[_-]+/g, " ").trim();
+    return aliases[token];
+  }).filter((value): value is string => Boolean(value)))];
+}
+
+function organismLabelForReference(asset: { filename: string; metadata: Record<string, unknown> }): string {
+  const labels: Record<string, string> = {
+    human: "Human · Homo sapiens",
+    mouse: "Mouse · Mus musculus",
+    rat: "Rat · Rattus norvegicus",
+    pig: "Pig · Sus scrofa",
+    yeast: "Yeast · Saccharomyces cerevisiae",
+    ecoli: "E. coli · Escherichia coli",
+  };
+  const organisms = organismsForReference(asset);
+  return organisms.length ? organisms.map((organism) => labels[organism]).join(" + ") : asset.filename;
+}
+
 const lifecycleSections = [
   ["overview", "Overview"],
   ["worklists", "Worklists"],
@@ -161,10 +193,11 @@ export default function ProjectWorkspacePage() {
   const [reanalyzeMode, setReanalyzeMode] = useState<"run" | "batch">("batch");
   const [reanalyzeRunId, setReanalyzeRunId] = useState("");
   const [advancedSettings, setAdvancedSettings] = useState(JSON.stringify(defaultDiannSettings, null, 2));
-  const [presetSampleType, setPresetSampleType] = useState("real_sample");
-  const [wellTypeMappings, setWellTypeMappings] = useState<Record<string, string>>({});
-  const [selectedDiannPresetId, setSelectedDiannPresetId] = useState("metadata");
+  const [selectedDiannPresetId, setSelectedDiannPresetId] = useState("default");
   const [fastaSelection, setFastaSelection] = useState("metadata");
+  const [fastaAddOpen, setFastaAddOpen] = useState(false);
+  const [fastaUploadFile, setFastaUploadFile] = useState<File | null>(null);
+  const [uniprotOrganisms, setUniprotOrganisms] = useState<string[]>(["human", "yeast", "ecoli"]);
   const [newPresetName, setNewPresetName] = useState("");
   const [presetEdited, setPresetEdited] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -258,7 +291,12 @@ export default function ProjectWorkspacePage() {
   const data = statusQuery.data;
   const project = data?.project;
   const isOperator = isOperatorRole(currentUserQuery.data?.global_role);
-  const canManageSharing = Boolean(project && (project.owner === currentUserQuery.data?.id || currentUserQuery.data?.global_role === "admin"));
+  const canManageSharing = Boolean(project && (String(project.owner) === String(currentUserQuery.data?.id) || currentUserQuery.data?.global_role === "admin"));
+  const canManageDiann = Boolean(project && currentUserQuery.data && (
+    String(project.owner) === String(currentUserQuery.data.id)
+    || currentUserQuery.data.global_role === "admin"
+    || currentUserQuery.data.active_lab_ids.some((labId) => String(labId) === String(project.lab))
+  ));
   const experiment = experimentQuery.data ?? data?.experiment ?? null;
   const experiments = useMemo(() => experimentsQuery.data?.results ?? [], [experimentsQuery.data?.results]);
   const runs = useMemo(() => data?.runs ?? [], [data?.runs]);
@@ -386,51 +424,72 @@ export default function ProjectWorkspacePage() {
     },
   });
   const savePresetMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const targetExperiment = isExperimentRoute ? experimentId : Number(presetExperimentId);
-      if (!targetExperiment) throw new Error("Choose an experiment with a processing worklist to save its DIA-NN presets.");
-      const parsed: unknown = JSON.parse(advancedSettings || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("DIA-NN settings must be a JSON object.");
+      if (!targetExperiment) throw new Error("Choose an experiment with a processing worklist first.");
+      let baseSettings = selectedDiannPreset?.settings ?? defaultDiannSettings;
+      if (presetEdited) {
+        const parsed: unknown = JSON.parse(advancedSettings || "{}");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("DIA-NN settings must be a JSON object.");
+        baseSettings = parsed as Record<string, unknown>;
+      }
       const fasta = fastaAssets.find((asset) => String(asset.id) === fastaSelection);
-      const settings = {
-        ...parsed as Record<string, unknown>,
-        ...(fasta ? { fasta: fasta.storage_path } : {}),
-      };
-      return createDiannPreset({
-        project: projectId,
-        name: newPresetName.trim(),
-        description: "Project DIA-NN preset",
-        organisms: preflightQuery.data?.organisms ?? [],
-        settings,
-      }).then((preset) => updateProjectDiannSettings(projectId, targetExperiment, settings, presetSampleType, {
-        presetId: Number(preset.id),
-        organisms: preset.organisms,
-      }).then(() => preset));
+      const settings = { ...baseSettings, ...(fasta ? { fasta: fasta.storage_path } : {}) };
+      const fastaOrganisms = fasta ? organismsForReference(fasta) : [];
+      const organisms = fastaOrganisms.length ? fastaOrganisms : preflightQuery.data?.organisms ?? ["human", "yeast", "ecoli"];
+      let preset = selectedDiannPreset ?? null;
+      const name = newPresetName.trim();
+      if (name) {
+        preset = await createDiannPreset({
+          project: projectId,
+          name,
+          description: "Project DIA-NN preset",
+          organisms,
+          settings,
+        });
+      }
+      const result = await updateProjectDiannSettings(projectId, targetExperiment, settings, "real_sample", {
+        presetId: preset ? Number(preset.id) : null,
+        organisms,
+      });
+      return { result, preset, saved: Boolean(name) };
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.diannPresets({ project: projectId, page: 1, page_size: 100 }) });
+    onSuccess: async ({ preset, saved }) => {
+      if (saved) {
+        await queryClient.invalidateQueries({ queryKey: queryKeys.diannPresets({ project: projectId, page: 1, page_size: 100 }) });
+        if (preset) setSelectedDiannPresetId(String(preset.id));
+      }
       await queryClient.invalidateQueries({ queryKey: preflightQueryKey });
       setPresetEdited(false);
       setNewPresetName("");
       setOpenSetupPanel(null);
-      setRerunNotice("Saved and applied the project DIA-NN preset.");
+      setRerunNotice(saved ? `Saved and applied ${preset?.name ?? "the project DIA-NN preset"}.` : "Applied DIA-NN settings to this project.");
     },
   });
-  const applyPresetMutation = useMutation({
+  const fastaUploadMutation = useMutation({
     mutationFn: () => {
-      const targetExperiment = isExperimentRoute ? experimentId : Number(presetExperimentId);
-      if (!targetExperiment) throw new Error("Choose an experiment with a processing worklist first.");
-      if (!selectedDiannPreset) throw new Error("Choose a saved DIA-NN preset to apply.");
-      return updateProjectDiannSettings(projectId, targetExperiment, selectedDiannPreset.settings, presetSampleType, {
-        presetId: Number(selectedDiannPreset.id),
-        organisms: selectedDiannPreset.organisms,
-      });
+      if (!fastaUploadFile) throw new Error("Choose a FASTA file to upload.");
+      return uploadReferenceAsset(fastaUploadFile, "fasta", "project", projectId, isExperimentRoute ? experimentId : Number(presetExperimentId) || undefined, uniprotOrganisms);
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: preflightQueryKey });
-      setPresetEdited(false);
-      setRerunNotice(`Applied ${selectedDiannPreset?.name ?? "DIA-NN preset"}.`);
-      setOpenSetupPanel(null);
+    onSuccess: async (asset) => {
+      await queryClient.invalidateQueries({ queryKey: ["reference-assets"] });
+      setFastaSelection(String(asset.id));
+      setFastaUploadFile(null);
+      setFastaAddOpen(false);
+      setRerunNotice(`Added FASTA ${asset.filename}.`);
+    },
+  });
+  const uniprotFastaMutation = useMutation({
+    mutationFn: () => retrieveProjectUniProtFasta(
+      projectId,
+      uniprotOrganisms,
+      isExperimentRoute ? experimentId : Number(presetExperimentId) || undefined,
+    ),
+    onSuccess: async (asset) => {
+      await queryClient.invalidateQueries({ queryKey: ["reference-assets"] });
+      setFastaSelection(String(asset.id));
+      setFastaAddOpen(false);
+      setRerunNotice(`Retrieved reviewed UniProt FASTA ${asset.filename}.`);
     },
   });
   const reanalyzeMutation = useMutation({
@@ -451,7 +510,7 @@ export default function ProjectWorkspacePage() {
         ...(isExperimentRoute ? { experiment: experimentId } : {}),
         ...(analysisOrganism === "metadata" ? {} : { organisms: organismOptions[analysisOrganism] }),
         diann_settings: presetEdited ? diannSettings : {},
-        sample_type: presetSampleType,
+        sample_type: "real_sample",
         speclib_mode: speclibMode,
         ...(speclibMode === "custom" ? { speclib_path: speclibPath.trim() } : {}),
       });
@@ -842,30 +901,6 @@ export default function ProjectWorkspacePage() {
             </Button>
           </div>
           {speclibMode === "custom" ? <Input aria-label="Shared spectral library path" placeholder="/shared/reference-assets/spectral_library/project/library.speclib" value={speclibPath} onChange={(event) => setSpeclibPath(event.target.value)} /> : null}
-          <div className="grid gap-3 rounded-md border p-3">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <label className="grid min-w-56 gap-1 text-sm font-medium">Preset applies to
-                <Select value={presetSampleType} onValueChange={(value) => {
-                  setPresetSampleType(value);
-                  setPresetEdited(false);
-                  const saved = preflightQuery.data?.sample_type_presets?.[value];
-                  if (saved) setAdvancedSettings(JSON.stringify(saved, null, 2));
-                  else setAdvancedSettings('{\n  "report": "diann-report.parquet",\n  "q_value": 0.005,\n  "matrices": true,\n  "individual_reports": false,\n  "individual_mass_acc": true,\n  "individual_windows": true,\n  "generate_speclib": false,\n  "fasta_search": false,\n  "out_library": ""\n}');
-                }}>
-                  <SelectTrigger aria-label="Preset sample type"><SelectValue /></SelectTrigger><SelectContent>
-                    <SelectItem value="real_sample">Real samples</SelectItem><SelectItem value="qc_hye">QC / HYE</SelectItem><SelectItem value="blank">Blanks</SelectItem><SelectItem value="library">Library runs</SelectItem>
-                  </SelectContent>
-                </Select>
-              </label>
-              <Button variant="secondary" disabled={!isOperator || !isExperimentRoute || savePresetMutation.isPending} onClick={() => savePresetMutation.mutate()}><Save className="h-4 w-4" />{savePresetMutation.isPending ? "Saving preset…" : "Save project preset"}</Button>
-            </div>
-            <p className="text-xs text-muted-foreground">Recommended DIA-NN settings are the starting point. Edit analytical options below; compute threads and temporary storage are assigned by the selected processing node.</p>
-            <label className="grid gap-1 text-sm font-medium">Analytical settings (JSON)
-              <textarea className="min-h-36 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={advancedSettings} onChange={(event) => { setAdvancedSettings(event.target.value); setPresetEdited(true); }} spellCheck={false} aria-label="DIA-NN analytical settings JSON" />
-              <span className="font-normal text-muted-foreground">Use DIA-NN setting names and values, for example {`{"mass_acc":15,"mass_acc_ms1":10,"extra_options":["--peak-window","0.7"]}`}. Performance tags are hidden and controlled by the processing node.</span>
-            </label>
-            {savePresetMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{savePresetMutation.error.message}</div> : null}
-          </div>
           {rerunNotice ? <div role="status" className="rounded-md bg-success/10 px-4 py-3 text-sm text-success">{rerunNotice}</div> : null}
           {reanalyzeMutation.error instanceof Error ? <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{reanalyzeMutation.error.message}</div> : null}
           <div className="divide-y rounded-md border">
@@ -915,46 +950,10 @@ export default function ProjectWorkspacePage() {
 
       {activeSection === "worklists" ? <>
       {rerunNotice ? <div className="rounded-md bg-success/10 px-4 py-3 text-sm text-success">{rerunNotice}</div> : null}
-      <Card>
-        <CardHeader>
-          <CardTitle>Saved worklists</CardTitle>
-          <CardDescription>Download the MS and LC CSV files saved with each project worklist.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3">
-          {worklistDownloadError ? <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{worklistDownloadError}</div> : null}
-          {worklistsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading saved worklists…</p> : null}
-          {worklistsQuery.isError ? <p className="text-sm text-destructive">Saved worklists could not be loaded.</p> : null}
-          {worklists.map((worklist) => (
-            <div key={worklist.id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border p-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="min-w-0">
-                  <div className="truncate font-semibold" title={worklist.name}>{worklist.name}</div>
-                  <div className="text-xs text-muted-foreground">Updated {formatDate(worklist.updated_at)} · revision {worklist.revision}</div>
-                </div>
-                <StatusBadge status={worklist.status} />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {(["ms", "lc"] as const).map((kind) => {
-                  const isDownloading = worklistDownload?.id === worklist.id && worklistDownload.kind === kind;
-                  return (
-                    <Button key={kind} type="button" size="sm" variant="secondary" disabled={Boolean(worklistDownload)} onClick={() => void downloadWorklistCsv(worklist, kind)}>
-                      <Download className="h-3.5 w-3.5" />
-                      {isDownloading ? "Downloading…" : `Download ${kind.toUpperCase()} CSV`}
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-          {!worklistsQuery.isLoading && !worklistsQuery.isError && !worklists.length ? (
-            <div className="rounded-md border border-dashed p-5 text-center text-sm text-muted-foreground">No saved worklists yet. Generate or import one to add downloads here.</div>
-          ) : null}
-        </CardContent>
-      </Card>
       <Card className="overflow-hidden">
         <CardHeader>
           <CardTitle>Acquisition setup</CardTitle>
-          <CardDescription>Review the saved worklist, choose the acquisition agent, then select or create the DIA-NN preset before acquisition.</CardDescription>
+          <CardDescription>Review the worklist, verify the acquisition agent, then choose a FASTA and apply DIA-NN settings before acquisition.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2">
           <button type="button" className="flex w-full items-center justify-between rounded-md border p-3 text-left" onClick={() => setOpenSetupPanel(openSetupPanel === "worklist" ? null : "worklist")}>
@@ -983,28 +982,40 @@ export default function ProjectWorkspacePage() {
           </div> : null}
 
           <button type="button" className="flex w-full items-center justify-between rounded-md border p-3 text-left" onClick={() => setOpenSetupPanel(openSetupPanel === "diann" ? null : "diann")}>
-            <span><span className="block font-semibold">3. DIA-NN preset</span><span className="text-sm text-muted-foreground">{selectedDiannPreset?.name ?? (selectedDiannPresetId === "metadata" ? "Find a preset from metadata" : "Create a project preset")}</span></span><span aria-hidden="true">{openSetupPanel === "diann" ? "−" : "+"}</span>
+            <span><span className="block font-semibold">3. DIA-NN setup</span><span className="text-sm text-muted-foreground">{fastaAssets.find((asset) => String(asset.id) === fastaSelection)?.filename ?? "General DIA-NN defaults"}</span></span><span aria-hidden="true">{openSetupPanel === "diann" ? "−" : "+"}</span>
           </button>
           {openSetupPanel === "diann" ? <div className="grid gap-4 rounded-md border p-3">
-            <div className="grid gap-3 md:grid-cols-2">
-              <label className="grid gap-1 text-sm font-medium">Preset
-                <Select value={selectedDiannPresetId} onValueChange={(value) => { setSelectedDiannPresetId(value); const preset = diannPresets.find((item) => String(item.id) === value); if (preset) { setAdvancedSettings(JSON.stringify(preset.settings, null, 2)); setPresetEdited(false); } else { setAdvancedSettings(JSON.stringify(value === "metadata" ? preflightQuery.data?.settings ?? defaultDiannSettings : defaultDiannSettings, null, 2)); setPresetEdited(false); } }}><SelectTrigger aria-label="DIA-NN preset"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="metadata">Find from metadata</SelectItem><SelectItem value="blank">Blank metadata engine</SelectItem>{diannPresets.map((preset) => <SelectItem key={preset.id} value={String(preset.id)}>{preset.name}{preset.project ? " · project" : " · base"}</SelectItem>)}</SelectContent></Select>
-              </label>
-              <label className="grid gap-1 text-sm font-medium">FASTA / organism
-                <Select value={fastaSelection} onValueChange={setFastaSelection}><SelectTrigger aria-label="FASTA organism"><SelectValue placeholder="Use worklist metadata" /></SelectTrigger><SelectContent><SelectItem value="metadata">Use worklist metadata</SelectItem>{fastaAssets.map((asset) => <SelectItem key={asset.id} value={String(asset.id)}>{String(asset.metadata.organism ?? asset.filename)}</SelectItem>)}</SelectContent></Select>
-              </label>
-            </div>
-            <div className="rounded-md bg-muted p-3 text-sm"><div className="font-medium">Worklist metadata</div><div className="mt-1 text-muted-foreground">Organisms: {(preflightQuery.data?.organisms ?? []).join(" + ") || "No organism metadata found"} · detected well types: {detectedWellTypes.join(", ") || "none"}</div><div className="mt-1 text-xs text-muted-foreground">DIA-NN {preflightQuery.data?.diann_version || "version not configured"} · {preflightQuery.data?.is_valid ? "preflight valid" : "review recommended"}</div></div>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              <label className="grid gap-1 text-sm">Q-value threshold<Select value={String(diannSettingsForm.q_value ?? 0.01)} onValueChange={(value) => updateDiannSetting("q_value", Number(value))}><SelectTrigger aria-label="DIA-NN q-value threshold"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="0.001">0.001</SelectItem><SelectItem value="0.005">0.005</SelectItem><SelectItem value="0.01">0.01</SelectItem></SelectContent></Select></label>
-              {([['mass_acc', 'MS2 mass accuracy'], ['mass_acc_ms1', 'MS1 mass accuracy']] as const).map(([key, label]) => <label key={key} className="grid gap-1 text-sm">{label} (ppm)<input className="h-10 rounded-md border bg-background px-3 tabular-nums" type="number" min="1" max="100" step="1" value={Number(diannSettingsForm[key] ?? (key === "mass_acc" ? 15 : 10))} onChange={(event) => updateDiannSetting(key, Number(event.target.value))} /></label>)}
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{([['matrices', 'Generate matrices'], ['individual_reports', 'Individual reports'], ['individual_mass_acc', 'Individual mass accuracy'], ['individual_windows', 'Individual windows'], ['generate_speclib', 'Generate spectral library'], ['fasta_search', 'Search FASTA']] as const).map(([key, label]) => <label key={key} className="flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm"><input type="checkbox" checked={Boolean(diannSettingsForm[key] ?? defaultDiannSettings[key as keyof typeof defaultDiannSettings])} onChange={(event) => updateDiannSetting(key, event.target.checked)} />{label}</label>)}</div>
-            <details className="rounded-md border px-3 py-2"><summary className="cursor-pointer text-sm font-medium">Additional DIA-NN settings</summary><label className="mt-3 grid gap-1 text-sm">Advanced settings JSON<textarea className="min-h-36 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={advancedSettings} onChange={(event) => { setAdvancedSettings(event.target.value); setPresetEdited(true); }} spellCheck={false} /></label></details>
-            {detectedWellTypes.length ? <div className="grid gap-2 rounded-md bg-muted/50 p-3"><div className="text-sm font-medium">Apply by worklist well type</div>{detectedWellTypes.map((wellType) => <label key={wellType} className="grid items-center gap-2 text-sm sm:grid-cols-[minmax(0,1fr)_220px]"><span className="break-words">{wellType}</span><Select value={wellTypeMappings[wellType] ?? "real_sample"} onValueChange={(value) => { setWellTypeMappings((current) => ({ ...current, [wellType]: value })); setPresetSampleType(value); }}><SelectTrigger aria-label={`Apply preset to ${wellType}`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="real_sample">Selected preset · real samples</SelectItem><SelectItem value="blank">Selected preset · blanks</SelectItem><SelectItem value="library">Selected preset · library</SelectItem><SelectItem value="qc_hye">QC / HYE · locked standard</SelectItem></SelectContent></Select></label>)}</div> : null}
-            <div className="flex flex-wrap items-end justify-between gap-3 border-t pt-3"><div className="grid gap-2"><label className="grid gap-1 text-sm font-medium">Save as project preset<Input value={newPresetName} onChange={(event) => setNewPresetName(event.target.value)} placeholder="e.g. Human library-free" /></label><span className="text-xs text-muted-foreground">QC / HYE uses the site standard and cannot be edited here.</span></div><div className="flex flex-wrap gap-2">{selectedDiannPreset ? <Button variant="secondary" disabled={!canManageSharing || applyPresetMutation.isPending || presetSampleType === "qc_hye"} onClick={() => applyPresetMutation.mutate()}><CheckCircle2 className="h-4 w-4" />{applyPresetMutation.isPending ? "Applying…" : "Apply selected preset"}</Button> : null}<Button variant="secondary" disabled={!canManageSharing || !newPresetName.trim() || savePresetMutation.isPending || presetSampleType === "qc_hye"} onClick={() => savePresetMutation.mutate()}><Save className="h-4 w-4" />{savePresetMutation.isPending ? "Saving…" : "Save and apply preset"}</Button></div></div>
+            {!isExperimentRoute && experiments.length > 1 ? <label className="grid max-w-xl gap-1 text-sm font-medium">Experiment for these settings
+              <Select value={presetExperimentId} onValueChange={setPresetExperimentId}><SelectTrigger aria-label="Experiment for DIA-NN settings"><SelectValue placeholder="Choose an experiment" /></SelectTrigger><SelectContent>{experiments.map((item) => <SelectItem key={item.id} value={String(item.id)}>{item.name}</SelectItem>)}</SelectContent></Select>
+            </label> : null}
+            <label className="grid max-w-xl gap-1 text-sm font-medium">FASTA / organism
+              <Select value={fastaSelection} onValueChange={(value) => { if (value === "__add_fasta__") { setFastaAddOpen(true); return; } setFastaSelection(value); }}><SelectTrigger aria-label="Choose a FASTA"><SelectValue placeholder="Use worklist metadata" /></SelectTrigger><SelectContent><SelectItem value="metadata">Use worklist metadata</SelectItem>{fastaAssets.map((asset) => <SelectItem key={asset.id} value={String(asset.id)}>{organismLabelForReference(asset)}</SelectItem>)}<SelectItem value="__add_fasta__">＋ Add FASTA…</SelectItem></SelectContent></Select>
+            </label>
+            {fastaAddOpen ? <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
+              <div className="grid gap-2 sm:col-span-2"><div className="text-sm font-semibold">Organisms in this FASTA</div><div className="grid grid-cols-2 gap-1 sm:grid-cols-3">{([['human', 'Human · Homo sapiens'], ['mouse', 'Mouse · Mus musculus'], ['rat', 'Rat · Rattus norvegicus'], ['pig', 'Pig · Sus scrofa'], ['yeast', 'Yeast · Saccharomyces cerevisiae'], ['ecoli', 'E. coli · Escherichia coli']] as const).map(([organism, label]) => <label key={organism} className="flex items-center gap-2 rounded border px-2 py-1.5 text-xs"><input type="checkbox" checked={uniprotOrganisms.includes(organism)} onChange={(event) => setUniprotOrganisms((current) => event.target.checked ? [...new Set([...current, organism])] : current.filter((item) => item !== organism))} />{label}</label>)}</div><p className="text-xs text-muted-foreground">Select any combination. The selection tags uploaded files and builds combined UniProt FASTAs.</p></div>
+              <div className="grid content-start gap-2"><div className="text-sm font-semibold">Upload a FASTA</div><input type="file" accept=".fasta,.fa,.faa,.fna" aria-label="Choose FASTA file to upload" onChange={(event) => setFastaUploadFile(event.target.files?.[0] ?? null)} /><Button type="button" variant="secondary" className="w-fit" disabled={!fastaUploadFile || !uniprotOrganisms.length || !canManageDiann || fastaUploadMutation.isPending} onClick={() => fastaUploadMutation.mutate()}><FileUp className="h-4 w-4" />{fastaUploadMutation.isPending ? "Uploading…" : "Upload FASTA"}</Button></div>
+              <div className="grid content-start gap-2"><div className="text-sm font-semibold">Retrieve reviewed FASTA from UniProt</div><p className="text-xs text-muted-foreground">UniProt reference proteomes are reviewed before retrieval.</p><Button type="button" variant="secondary" className="w-fit" disabled={!canManageDiann || !uniprotOrganisms.length || uniprotFastaMutation.isPending} onClick={() => uniprotFastaMutation.mutate()}><Download className="h-4 w-4" />{uniprotFastaMutation.isPending ? "Retrieving…" : "Retrieve reviewed FASTA"}</Button></div>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground sm:col-span-2"><span>FASTA files are stored as project reference assets and become selectable here.</span><Button type="button" size="sm" variant="ghost" onClick={() => { setFastaAddOpen(false); setFastaUploadFile(null); }}>Close</Button></div>
+              {fastaUploadMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive sm:col-span-2">{fastaUploadMutation.error.message}</div> : null}
+              {uniprotFastaMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive sm:col-span-2">{uniprotFastaMutation.error.message}</div> : null}
+            </div> : null}
+            <div className="rounded-md bg-muted p-3 text-sm"><div className="font-medium">General DIA-NN defaults</div><div className="mt-1 text-muted-foreground">Q-value 0.01, matrices, individual mass accuracy and windows, methionine excision, tryptic cleavage, carbamidomethylation, and RT profiling.</div><div className="mt-1 text-xs text-muted-foreground">Worklist metadata: {(preflightQuery.data?.organisms ?? []).join(" + ") || "organism not found"} · well types: {detectedWellTypes.join(", ") || "not found"}</div></div>
+            <details className="rounded-md border px-3 py-2">
+              <summary className="cursor-pointer text-sm font-semibold">Advanced DIA-NN settings</summary>
+              <div className="mt-3 grid gap-4">
+                <p className="text-xs text-muted-foreground">Adjust the general starting settings or load a saved project preset. QC/HYE settings are administered separately and remain locked here.</p>
+                {diannPresets.length ? <div className="grid gap-2"><div className="text-sm font-medium">Saved presets</div><div className="flex flex-wrap gap-2">{diannPresets.map((preset) => <Button key={preset.id} type="button" size="sm" variant={String(preset.id) === selectedDiannPresetId ? "default" : "secondary"} aria-pressed={String(preset.id) === selectedDiannPresetId} onClick={() => { setSelectedDiannPresetId(String(preset.id)); setAdvancedSettings(JSON.stringify(preset.settings, null, 2)); setPresetEdited(false); }}>{preset.name}{preset.project ? "" : " · base"}</Button>)}</div><Button type="button" size="sm" variant="ghost" className="w-fit" onClick={() => { setSelectedDiannPresetId("default"); setAdvancedSettings(JSON.stringify(defaultDiannSettings, null, 2)); setPresetEdited(false); }}>Use general defaults</Button></div> : null}
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  <label className="grid gap-1 text-sm">Q-value threshold<Select value={String(diannSettingsForm.q_value ?? 0.01)} onValueChange={(value) => updateDiannSetting("q_value", Number(value))}><SelectTrigger aria-label="DIA-NN q-value threshold"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="0.001">0.001</SelectItem><SelectItem value="0.005">0.005</SelectItem><SelectItem value="0.01">0.01</SelectItem></SelectContent></Select></label>
+                  {([['mass_acc', 'MS2 mass accuracy'], ['mass_acc_ms1', 'MS1 mass accuracy']] as const).map(([key, label]) => <label key={key} className="grid gap-1 text-sm">{label} (ppm)<input className="h-10 rounded-md border bg-background px-3 tabular-nums" type="number" min="1" max="100" step="1" value={Number(diannSettingsForm[key] ?? (key === "mass_acc" ? 15 : 10))} onChange={(event) => updateDiannSetting(key, Number(event.target.value))} /></label>)}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{([['matrices', 'Generate matrices'], ['individual_reports', 'Individual reports'], ['individual_mass_acc', 'Individual mass accuracy'], ['individual_windows', 'Individual windows'], ['generate_speclib', 'Generate spectral library'], ['fasta_search', 'Search FASTA']] as const).map(([key, label]) => <label key={key} className="flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm"><input type="checkbox" checked={Boolean(diannSettingsForm[key] ?? defaultDiannSettings[key as keyof typeof defaultDiannSettings])} onChange={(event) => updateDiannSetting(key, event.target.checked)} />{label}</label>)}</div>
+                <label className="grid gap-1 text-sm">Additional settings JSON<textarea className="min-h-36 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={advancedSettings} onChange={(event) => { setAdvancedSettings(event.target.value); setPresetEdited(true); }} spellCheck={false} /></label>
+                <label className="grid max-w-xl gap-1 text-sm font-medium">Optional name to save as a project preset<Input value={newPresetName} onChange={(event) => setNewPresetName(event.target.value)} placeholder="e.g. Human library-free" /></label>
+              </div>
+            </details>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3"><span className="text-xs text-muted-foreground">{canManageDiann ? "Choose a FASTA and save these settings to the project. Add a preset name under Advanced to save it for reuse." : "Project lab membership is required to save or apply DIA-NN settings."}</span><Button disabled={!canManageDiann || (!isExperimentRoute && !presetExperimentId) || savePresetMutation.isPending} onClick={() => savePresetMutation.mutate()}><Save className="h-4 w-4" />{savePresetMutation.isPending ? "Saving…" : newPresetName.trim() ? "Save and apply preset" : "Save and apply settings"}</Button></div>
             {savePresetMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{savePresetMutation.error.message}</div> : null}
-            {applyPresetMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{applyPresetMutation.error.message}</div> : null}
             {rerunNotice ? <div role="status" className="text-sm text-success">{rerunNotice}</div> : null}
           </div> : null}
         </CardContent>

@@ -24,14 +24,27 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="grid gap-1.5 text-sm font-medium"><span>{label}</span>{children}</label>;
 }
 
+const defaultPresetTemplate = {
+  report: "diann-report.parquet",
+  q_value: 0.01,
+  matrices: true,
+  individual_reports: false,
+  individual_mass_acc: true,
+  individual_windows: true,
+  generate_speclib: false,
+  fasta_search: false,
+  out_library: "",
+  options: ["--met-excision", "--cut", "K*,R*", "--missed-cleavages", "1", "--unimod4", "--rt-profiling"],
+};
+
 export default function AdminGlobalSettingsPage() {
   const queryClient = useQueryClient();
   const runtimeQuery = useQuery({ queryKey: queryKeys.adminRuntimeSettings(), queryFn: fetchAdminRuntimeSettings });
   const deploymentQuery = useQuery({ queryKey: queryKeys.deploymentSettings(), queryFn: fetchDeploymentSettings });
   const pipelinesQuery = useQuery({ queryKey: queryKeys.processingPipelines({ page: 1, page_size: 500 }), queryFn: () => fetchProcessingPipelines({ page: 1, page_size: 500 }) });
   const referenceAssetsQuery = useQuery({ queryKey: ["reference-assets", { page: 1, page_size: 500 }], queryFn: () => fetchReferenceAssets({ page: 1, page_size: 500 }) });
-  const defaultPresetTemplate = { report: "diann-report.parquet", q_value: 0.005, matrices: true, individual_reports: false, individual_mass_acc: true, individual_windows: true, generate_speclib: false, fasta_search: false, out_library: "" };
   const [defaultPresetsText, setDefaultPresetsText] = useState(JSON.stringify({ real_sample: defaultPresetTemplate, qc_hye: defaultPresetTemplate, blank: defaultPresetTemplate, library: defaultPresetTemplate }, null, 2));
+  const [qcPresetSettings, setQcPresetSettings] = useState<Record<string, unknown>>({ ...defaultPresetTemplate });
   const [prtcPipeline, setPrtcPipeline] = useState("");
   const [targetedPipeline, setTargetedPipeline] = useState("");
   const [primaryLabName, setPrimaryLabName] = useState("");
@@ -55,6 +68,7 @@ export default function AdminGlobalSettingsPage() {
     setAcquisitionExtensions(Array.isArray(storedExtensions) ? storedExtensions.join(", ") : ".raw, .mzML, .mzXML, .wiff, .scan, .d");
     const savedPresets = objectValue(storedDiann.sample_type_presets);
     setDefaultPresetsText(JSON.stringify(Object.keys(savedPresets).length ? savedPresets : { real_sample: defaultPresetTemplate, qc_hye: defaultPresetTemplate, blank: defaultPresetTemplate, library: defaultPresetTemplate }, null, 2));
+    setQcPresetSettings({ ...defaultPresetTemplate, ...objectValue(savedPresets.qc_hye) });
     setPrtcPipeline(deployment?.prtc_skyline_pipeline ? String(deployment.prtc_skyline_pipeline) : "");
     setTargetedPipeline(deployment?.targeted_skyline_pipeline ? String(deployment.targeted_skyline_pipeline) : "");
     setPrimaryLabName(String(storedIdentity.primary_lab_name ?? ""));
@@ -82,6 +96,29 @@ export default function AdminGlobalSettingsPage() {
     },
     onError: (reason) => { setError(reason instanceof Error ? reason.message : "Could not save global settings."); setNotice(""); },
   });
+  const saveQcPresetMutation = useMutation({
+    mutationFn: () => {
+      let presets: Record<string, unknown>;
+      try {
+        presets = objectValue(JSON.parse(defaultPresetsText));
+      } catch {
+        throw new Error("Advanced global presets JSON must be valid before saving the QC / HYE preset.");
+      }
+      const nextPresets = { ...presets, qc_hye: qcPresetSettings };
+      return updateDeploymentSettings({
+        prtc_skyline_pipeline: prtcPipeline ? Number(prtcPipeline) : null,
+        targeted_skyline_pipeline: targetedPipeline ? Number(targetedPipeline) : null,
+        metadata: { ...metadata, diann: { ...diann, sample_type_presets: nextPresets } },
+      });
+    },
+    onSuccess: async (saved) => {
+      setDefaultPresetsText(JSON.stringify(objectValue(objectValue(saved.metadata).diann).sample_type_presets, null, 2));
+      setNotice("Locked QC / HYE DIA-NN preset saved.");
+      setError("");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.deploymentSettings() });
+    },
+    onError: (reason) => { setError(reason instanceof Error ? reason.message : "Could not save the QC / HYE preset."); setNotice(""); },
+  });
   const testMutation = useMutation({
     mutationFn: sendNotificationTest,
     onSuccess: (result) => { setNotice(result.detail); setError(""); },
@@ -90,6 +127,26 @@ export default function AdminGlobalSettingsPage() {
 
   const runtime = runtimeQuery.data;
   const mail = runtime?.email;
+  const qcOptions = Array.isArray(qcPresetSettings.options) ? qcPresetSettings.options.map(String) : [];
+  const missedCleavagesIndex = qcOptions.indexOf("--missed-cleavages");
+  const missedCleavages = missedCleavagesIndex >= 0 ? qcOptions[missedCleavagesIndex + 1] ?? "1" : "1";
+  function updateQcOption(option: string, enabled: boolean) {
+    setQcPresetSettings((current) => {
+      const options = Array.isArray(current.options) ? current.options.map(String) : [];
+      const nextOptions = options.filter((item) => item !== option);
+      if (enabled) nextOptions.push(option);
+      return { ...current, options: nextOptions };
+    });
+  }
+  function updateMissedCleavages(value: string) {
+    setQcPresetSettings((current) => {
+      const options = Array.isArray(current.options) ? current.options.map(String) : [];
+      const index = options.indexOf("--missed-cleavages");
+      if (index < 0) options.push("--missed-cleavages", value);
+      else options[index + 1] = value;
+      return { ...current, options };
+    });
+  }
   const localRelayDefault = Boolean(mail && ["localhost", "127.0.0.1"].includes(mail.host.toLowerCase()) && mail.port === 25);
   const mailStatus = !mail?.host_configured || !mail.from_email || !mail.backend.toLowerCase().includes("smtp")
     ? "Needs configuration"
@@ -148,11 +205,24 @@ export default function AdminGlobalSettingsPage() {
       </Card>
 
       <Card>
-        <CardHeader><CardTitle>Default DIA-NN presets</CardTitle><CardDescription>Global starting settings by sample type. Project presets can override these; each queued analysis records its resolved settings.</CardDescription></CardHeader>
-        <CardContent className="grid gap-3">
-          <textarea aria-label="Default DIA-NN presets JSON" className="min-h-48 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={defaultPresetsText} onChange={(event) => setDefaultPresetsText(event.target.value)} spellCheck={false} />
-          <p className="text-xs text-muted-foreground">Valid sample types: real_sample, qc_hye, blank, library. Store analytical DIA-NN settings only.</p>
-          <Button onClick={() => { try { JSON.parse(defaultPresetsText); saveMutation.mutate(); } catch { setError("Default DIA-NN presets must be valid JSON."); } }} disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save global presets"}</Button>
+        <CardHeader><CardTitle>Locked QC / HYE DIA-NN preset</CardTitle><CardDescription>Admin-managed starting settings for HYE quality-control runs. Researchers cannot edit this preset from a project.</CardDescription></CardHeader>
+        <CardContent className="grid gap-4">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <Field label="Precursor q-value"><select className="h-10 rounded-md border border-input bg-background px-3" value={String(qcPresetSettings.q_value ?? 0.01)} onChange={(event) => setQcPresetSettings((current) => ({ ...current, q_value: Number(event.target.value) }))}><option value="0.001">0.001</option><option value="0.005">0.005</option><option value="0.01">0.01</option></select></Field>
+            <Field label="MS2 mass accuracy (ppm)"><Input type="number" min="1" max="100" step="1" value={Number(qcPresetSettings.mass_acc ?? 15)} onChange={(event) => setQcPresetSettings((current) => ({ ...current, mass_acc: Number(event.target.value) }))} /></Field>
+            <Field label="MS1 mass accuracy (ppm)"><Input type="number" min="1" max="100" step="1" value={Number(qcPresetSettings.mass_acc_ms1 ?? 10)} onChange={(event) => setQcPresetSettings((current) => ({ ...current, mass_acc_ms1: Number(event.target.value) }))} /></Field>
+            <Field label="Missed cleavages"><select className="h-10 rounded-md border border-input bg-background px-3" value={missedCleavages} onChange={(event) => updateMissedCleavages(event.target.value)}><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></Field>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {([['matrices', 'Generate matrices'], ['individual_mass_acc', 'Individual mass accuracy'], ['individual_windows', 'Individual windows'], ['individual_reports', 'Individual reports'], ['--met-excision', 'Methionine excision'], ['--unimod4', 'Carbamidomethylation'], ['--rt-profiling', 'RT profiling']] as const).map(([key, label]) => {
+              const isOption = key.startsWith("--");
+              const checked = isOption ? qcOptions.includes(key) : Boolean(qcPresetSettings[key]);
+              return <label key={key} className="flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm"><input type="checkbox" checked={checked} onChange={(event) => isOption ? updateQcOption(key, event.target.checked) : setQcPresetSettings((current) => ({ ...current, [key]: event.target.checked }))} />{label}</label>;
+            })}
+          </div>
+          <div className="rounded-md bg-muted/50 p-3 text-xs text-muted-foreground">Starter includes the shared HYE settings from the supplied examples: q-value 0.01, matrices, individual mass accuracy and windows, methionine excision, K/R cleavage, carbamidomethylation, one missed cleavage, and RT profiling. Compute threads remain processor-managed.</div>
+          <div className="flex flex-wrap items-center gap-3"><Button onClick={() => saveQcPresetMutation.mutate()} disabled={saveQcPresetMutation.isPending}>{saveQcPresetMutation.isPending ? "Saving…" : "Save locked QC / HYE preset"}</Button>{saveQcPresetMutation.error instanceof Error ? <span role="alert" className="text-sm text-destructive">{saveQcPresetMutation.error.message}</span> : null}</div>
+          <details className="rounded-md border px-3 py-2"><summary className="cursor-pointer text-sm font-medium">Advanced global presets JSON</summary><div className="mt-3 grid gap-3"><textarea aria-label="Default DIA-NN presets JSON" className="min-h-48 rounded-md border bg-background px-3 py-2 font-mono text-xs" value={defaultPresetsText} onChange={(event) => setDefaultPresetsText(event.target.value)} spellCheck={false} /><p className="text-xs text-muted-foreground">Edit defaults for real_sample, blank, library, or inspect the locked qc_hye settings. This editor is admin-only.</p><Button className="w-fit" onClick={() => { try { JSON.parse(defaultPresetsText); saveMutation.mutate(); } catch { setError("Default DIA-NN presets must be valid JSON."); } }} disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save global presets"}</Button></div></details>
         </CardContent>
       </Card>
 
