@@ -7,7 +7,7 @@ Use these docs instead:
 - [README.md](../README.md) for the current model and repo shape.
 - [docs/app-review-guide.md](./app-review-guide.md) for the React surface.
 - [docs/processing-engines.md](./processing-engines.md) for engine/runtime contracts.
-- [docs/three-machine-deployment.md](./three-machine-deployment.md) for the watcher/server/processor topology.
+- [docs/three-machine-deployment.md](./three-machine-deployment.md) for the acquisition agent/server/processor topology.
 
 The active product direction is to keep `Project` as the umbrella record and use `Experiment` as the acquisition-series unit.
 

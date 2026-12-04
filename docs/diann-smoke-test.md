@@ -1,7 +1,7 @@
 # Standalone DIA-NN smoke test
 
 This local smoke test runs DIA-NN images directly with Docker. It does not call
-the MSConnect API, enqueue a job, or place the test input in the watcher’s
+the MSConnect API, enqueue a job, or place the test input in the acquisition agent’s
 `incoming/` directory.
 
 ## Local test fixture

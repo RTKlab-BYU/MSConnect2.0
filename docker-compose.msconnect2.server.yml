@@ -40,7 +40,7 @@ services:
       retries: 12
       start_period: 20s
 
-  watcher:
+  acquisition-agent:
     image: ${MSCONNECT_IMAGE:-msconnect:local}
     restart: unless-stopped
     build:
@@ -48,12 +48,12 @@ services:
       args:
         MSCONNECT_INSTANCE_PROFILE: ${MSCONNECT_INSTANCE_PROFILE:-kelly}
     command: >
-      sh -c "python manage.py run_watcher_agent --match-run-by-name"
+      sh -c "python manage.py run_acquisition_agent --match-run-by-name"
     env_file:
       - .env
     environment:
-      MSCONNECT_AGENT_TOKEN: ${MSCONNECT_WATCHER_TOKEN:-watcher-token}
-      MSCONNECT_AGENT_NAME: ${WATCHER_AGENT_NAME:-watcher-1}
+      MSCONNECT_AGENT_TOKEN: ${MSCONNECT_ACQUISITION_AGENT_TOKEN:-${MSCONNECT_WATCHER_TOKEN:-acquisition-agent-token}}
+      MSCONNECT_AGENT_NAME: ${ACQUISITION_AGENT_NAME:-${WATCHER_AGENT_NAME:-acquisition-agent-1}}
       MSCONNECT_ARCHIVE_ROOTS: ${MSCONNECT_ARCHIVE_ROOTS:-/data/archive}
       MSCONNECT_BACKUP_ROOTS: ${MSCONNECT_BACKUP_ROOTS:-/data/backup}
       PROCESSOR_SHARED_STORAGE_ROOT: ${PROCESSOR_SHARED_STORAGE_ROOT:-/data/shared}
@@ -69,7 +69,7 @@ services:
       web:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "manage.py", "agent_healthcheck", "--role", "watcher"]
+      test: ["CMD", "python", "manage.py", "agent_healthcheck", "--role", "acquisition_agent"]
       interval: 30s
       timeout: 10s
       retries: 3

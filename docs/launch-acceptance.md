@@ -11,7 +11,7 @@ Deploy one independent MSConnect stack with:
 - Postgres, not SQLite, for the shared deployment;
 - durable storage for incoming, immutable raw, results, archive, backup, and
   processor references/libraries;
-- one watcher agent connected to the instrument acquisition directory;
+- one acquisition agent connected to the instrument acquisition directory;
 - one ProteoWizard conversion node for Thermo RAW;
 - one DIA-NN node for Thermo mzML and timsTOF `.d` direct input;
 - TLS, non-default agent tokens, SMTP, allowed hosts, and public signup disabled.
@@ -29,7 +29,7 @@ Acceptance evidence:
    see runs, processing state, QC, and result artifacts.
 5. Confirm QC is advisory: raw-signal, identification, and experiment-level
    warnings are visible without falsely converting a warning into completion.
-6. Stop/restart the watcher and processor hosts and verify leases recover,
+6. Stop/restart the acquisition agent and processor hosts and verify leases recover,
    duplicate files remain idempotent, and no run is marked processed before
    its analysis job completes.
 7. Archive one completed experiment, verify the copy, remove only the test
@@ -49,7 +49,7 @@ docker compose -p msconnect-methodlab \
 ```
 
 The verifier checks the frozen worklist, minimum run count, raw-file matching,
-processing completion, fresh watcher/processor heartbeats, indexed
+processing completion, fresh acquisition agent/processor heartbeats, indexed
 visualization data, QC runs, and verified archive/restore evidence. Use
 `--skip-qc` or `--skip-archive` only for a documented intermediate checkpoint;
 they are not release sign-off results.

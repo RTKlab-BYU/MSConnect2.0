@@ -12,4 +12,4 @@ Validated 2026-09-03 against the shared test RAW (`CW0615_Hela_250pg_rep240_ch2_
 | `processor-pwiz` headless conversion | Pass; produced a 14 MB mzML artifact |
 | Compose configuration and Python compilation | Pass |
 
-The ProteoWizard image now reuses the vendor Wine, Xvfb, xauth, and X11 runtime components, uses HTTPS Debian sources, and runs headlessly. The DIA-NN RAW-reader limitation remains environment-specific; production Thermo RAW handling should use the watcher conversion path before submitting mzML to DIA-NN.
+The ProteoWizard image now reuses the vendor Wine, Xvfb, xauth, and X11 runtime components, uses HTTPS Debian sources, and runs headlessly. The DIA-NN RAW-reader limitation remains environment-specific; production Thermo RAW handling should use the acquisition-agent conversion path before submitting mzML to DIA-NN.

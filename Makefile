@@ -1,4 +1,4 @@
-.PHONY: build up down logs migrate test lint frontend-lint ci-local install-hooks shell createsuperuser watcher processor diann-build diann-up diann-logs cleanup-state tagged-fixture tagged-process tagged-verify archive capacity verify-archives operations-report deploy-tag
+.PHONY: build up down logs migrate test lint frontend-lint ci-local install-hooks shell createsuperuser acquisition-agent watcher processor diann-build diann-up diann-logs cleanup-state tagged-fixture tagged-process tagged-verify archive capacity verify-archives operations-report deploy-tag
 
 build:
 	docker compose build
@@ -42,8 +42,10 @@ shell:
 createsuperuser:
 	docker compose run --rm web python manage.py createsuperuser
 
-watcher:
-	docker compose run --rm watcher python manage.py run_watcher_agent --once --match-run-by-name
+acquisition-agent:
+	docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --once --match-run-by-name
+
+watcher: acquisition-agent
 
 processor:
 	docker compose run --rm processor python manage.py run_processor_agent --once
@@ -52,13 +54,13 @@ diann-build:
 	docker compose build processor
 
 diann-up:
-	docker compose up -d --build web nginx watcher processor
+	docker compose up -d --build web nginx acquisition-agent processor
 
 cleanup-state:
 	docker compose exec web python manage.py cleanup_processing_state
 
 diann-logs:
-	docker compose logs -f web nginx watcher processor
+	docker compose logs -f web nginx acquisition-agent processor
 
 tagged-fixture:
 	docker compose exec web python manage.py create_tagged_operations_fixture --code-prefix OPS-TAGGED

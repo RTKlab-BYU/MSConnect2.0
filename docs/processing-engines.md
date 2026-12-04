@@ -47,7 +47,7 @@ Linux containers normally mount these as `/data/raw`, `/data/results`, and `/dat
 
 The project workspace's **Analysis** section queues a versioned analysis batch for one experiment or every experiment in a project. A batch captures the DIA-NN pipeline settings, reference paths and SHA-256 checksums, selected sample raw-file IDs, and the requested executor. It queues one sample job per sample-role run, followed by a DIA-NN multi-file experiment job. HYE/PRTC control runs are excluded from the sample set. The experiment job waits for every sample job and writes DIA-NN individual reports and matrices; its outputs remain attached to the batch job so experiment-level results are not attributed to the first sample.
 
-Linux DIA-NN workers consume mzML for Thermo `.raw` acquisitions. With `MSCONNECT_AUTO_QUEUE_SPECTRA_CONVERSION=1`, the watcher queues an msconvert prerequisite for the pre-acquisition DIA-NN pipeline, and the DIA-NN job waits for its ready derivative. Run the `processor-pwiz` conversion service alongside the DIA-NN workers. Bruker `.d` directory acquisitions are consumed directly and skip this conversion path.
+Linux DIA-NN workers consume mzML for Thermo `.raw` acquisitions. With `MSCONNECT_AUTO_QUEUE_SPECTRA_CONVERSION=1`, the acquisition agent queues an msconvert prerequisite for the pre-acquisition DIA-NN pipeline, and the DIA-NN job waits for its ready derivative. Run the `processor-pwiz` conversion service alongside the DIA-NN workers. Bruker `.d` directory acquisitions are consumed directly and skip this conversion path.
 
 Reference FASTA and SPECLIB uploads from project setup are stored under `PROCESSOR_SHARED_STORAGE_ROOT/reference-assets/`, content-addressed by checksum, and shared by workers. An uploaded reference is attached to the project or experiment; the analysis batch snapshots its checksum and verifies that the referenced file still exists before queuing.
 
@@ -104,10 +104,10 @@ Before starting a long-running node, run preflight from that same host:
 python manage.py check_agent_runtime --role processor --engine diann --write-test
 ```
 
-For watcher hosts:
+For acquisition-agent hosts:
 
 ```sh
-python manage.py check_agent_runtime --role watcher --write-test
+python manage.py check_agent_runtime --role acquisition_agent --write-test
 ```
 
 The preflight checks DNS, TCP connectivity, web liveness, bearer-token role, API ping, and storage permissions. A running agent also writes a heartbeat marker under `MSCONNECT_AGENT_HEALTH_DIR`; supervisors can call:
@@ -323,7 +323,7 @@ MSCONNECT_PRTC_SKYLINE_PIPELINE_ID=<created pipeline id>
 Example runtime:
 
 ```sh
-docker compose --profile engines --profile conversion up -d web watcher processor processor-skyline processor-fragpipe processor-pwiz nginx
+docker compose --profile engines --profile conversion up -d web acquisition-agent processor processor-skyline processor-fragpipe processor-pwiz nginx
 ```
 
 ## Pipeline Adapter Parameters

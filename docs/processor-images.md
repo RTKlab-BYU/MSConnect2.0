@@ -57,7 +57,7 @@ processors on one host.
 
 ## Fast-node layout
 
-For the method-development lab, put the web service, watcher, and one
+For the method-development lab, put the web service, acquisition-agent, and one
 processor host on the same trusted network with the shared storage mounted at
 `PROCESSOR_SHARED_STORAGE_ROOT`. For the facility, use independent Postgres
 and storage per deployment, then add processor nodes as capacity requires.

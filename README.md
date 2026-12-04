@@ -11,7 +11,7 @@ Execution plans live in [`plans/`](plans/), ordered from v1 deployment to legacy
 - Docker Compose
 - nginx
 - Watched-share raw file ingestion
-- Repo-embedded watcher and processor agents
+- Repo-embedded acquisition agent and processor agents
 
 ## Repository Layout
 
@@ -45,7 +45,7 @@ MSConnect uses a simple hierarchy:
 
 Minimum project metadata should stay small: lab, code, title, and PI, plus optional status and description. Experiment-level metadata should carry the acquisition-series details: project, name, optional hypothesis, optional dates, and freeform metadata.
 
-Watcher pairing is intentionally filename-first. The planned `expected_filename` on a run/worklist entry is the primary matching contract; `run_name` remains a fallback for legacy or compatibility cases.
+Acquisition agent pairing is intentionally filename-first. The planned `expected_filename` on a run/worklist entry is the primary matching contract; `run_name` remains a fallback for legacy or compatibility cases.
 
 ## Local On-Prem Run
 
@@ -100,16 +100,16 @@ The gate runs Python lint, frontend lint, rebuilds the Django image from the cur
 The deployment now runs three repo-embedded application services from the same image:
 
 - `web`: Django API/UI server
-- `watcher`: watched-share raw-file ingestion agent
+- `acquisition-agent`: instrument-file ingestion agent
 - `processor`: queued processing command runner
 
 All three services stay in the same repo and can be deployed together from one tag and one image.
 
 For the first multi-host operational layout, see `docs/three-machine-deployment.md` and the role-specific environment templates under `docs/env.*.example`.
 
-`watcher` and `processor` wait for the `web` healthcheck before starting, and their API client retries transient connection and HTTP 5xx errors. This keeps local three-container simulations from failing during Django migration/startup races.
+`acquisition agent` and `processor` wait for the `web` healthcheck before starting, and their API client retries transient connection and HTTP 5xx errors. This keeps local three-container simulations from failing during Django migration/startup races.
 
-Long-running services use Docker's `unless-stopped` restart policy. Processing claims are renewable leases: a processor renews its lease while an engine runs, and the API requeues or fails abandoned attempts after the configured recovery grace period. The watcher requires two stable acquisition observations by default before copying a file or vendor directory.
+Long-running services use Docker's `unless-stopped` restart policy. Processing claims are renewable leases: a processor renews its lease while an engine runs, and the API requeues or fails abandoned attempts after the configured recovery grace period. The acquisition agent requires two stable acquisition observations by default before copying a file or vendor directory.
 
 Health and readiness endpoints:
 
@@ -121,7 +121,7 @@ curl -f http://localhost:8080/readyz/
 Agent preflight checks verify DNS, TCP connectivity, bearer-token role, API ping, and shared storage before a worker is put into service:
 
 ```sh
-docker compose run --rm watcher python manage.py check_agent_runtime --role watcher --write-test
+docker compose run --rm acquisition-agent python manage.py check_agent_runtime --role acquisition_agent --write-test
 docker compose run --rm processor python manage.py check_agent_runtime --role processor --engine diann --write-test
 ```
 
@@ -133,8 +133,8 @@ python manage.py migrate
 python manage.py collectstatic --noinput
 gunicorn msconnect.wsgi:application --bind 0.0.0.0:8000
 
-# Watched-share ingestion service, normally run by service `watcher`
-python manage.py run_watcher_agent --match-run-by-name
+# Watched-share ingestion service, normally run by service `acquisition-agent`
+python manage.py run_acquisition_agent --match-run-by-name
 
 # Processing worker service, normally run by service `processor`
 python manage.py run_processor_agent
@@ -146,7 +146,7 @@ python manage.py seed_pride_pxd053992 --import-now --limit 2
 
 ## Raw File Ingestion
 
-The `watcher` service polls `INCOMING_RAW_ROOT`, copies recognized raw file paths into `RAW_FILE_STORAGE_ROOT`, and reports imports back to the main API.
+The `acquisition-agent` service polls `INCOMING_RAW_ROOT`, copies recognized raw file paths into `RAW_FILE_STORAGE_ROOT`, and reports imports back to the main API.
 
 Default host paths are:
 
@@ -154,32 +154,32 @@ Default host paths are:
 - `./raw-storage` for immutable managed raw file storage
 - `./data` for SQLite
 
-Lease and acquisition-completeness settings can be tuned per deployment with `MSCONNECT_PROCESSING_LEASE_SECONDS`, `MSCONNECT_PROCESSING_RECOVERY_GRACE_SECONDS`, and `WATCHER_STABILITY_CHECKS`.
+Lease and acquisition-completeness settings can be tuned per deployment with `MSCONNECT_PROCESSING_LEASE_SECONDS`, `MSCONNECT_PROCESSING_RECOVERY_GRACE_SECONDS`, and `ACQUISITION_AGENT_STABILITY_CHECKS`.
 
 Run one import pass manually:
 
 ```sh
-docker compose run --rm watcher python manage.py run_watcher_agent --once --match-run-by-name
+docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --once --match-run-by-name
 ```
 
-Run a watcher loop:
+Run an acquisition-agent loop:
 
 ```sh
-docker compose run --rm watcher python manage.py run_watcher_agent --match-run-by-name
+docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --match-run-by-name
 ```
 
-The watcher links files to runs by expected filename first, then falls back to run-name matching when `--match-run-by-name` is enabled.
+The acquisition agent links files to runs by expected filename first, then falls back to run-name matching when `--match-run-by-name` is enabled.
 
 ### Recommended DIA-NN workflow
 
-For real test folders, the cleanest operator flow is watcher-first with exact filename matching and an explicit two-pass DIA-NN preset:
+For real test folders, the cleanest operator flow is acquisition-agent-first with exact filename matching and an explicit two-pass DIA-NN preset:
 
 1. Create a filename-matched worklist before the files are picked up.
 2. Put the files under `INCOMING_RAW_ROOT` or mount the source folder there.
 3. Use the `DIA-NN speclib build` preset on the first sample from a new chemistry/FASTA/instrument setup.
 4. Use the `DIA-NN speclib reuse` preset for later samples on the same setup so they run against the generated speclib instead of rebuilding it.
 5. Start the DIANN stack and keep the worker running.
-6. Watch the queue and logs while the watcher imports and the DIANN worker claims jobs.
+6. Watch the queue and logs while the acquisition agent imports and the DIANN worker claims jobs.
 
 Example:
 
@@ -204,13 +204,13 @@ Use these docs as the source of truth instead of spreading the same guidance acr
 - `docs/processing-engines.md` for engine, version, and runtime contracts.
 - `docs/diann-nextflow-operations.md` for the pinned DIA-NN workflow, shared references, library reuse, and processor setup.
 - `docs/diann-node-operations.md` for pulling the release on a live server and bringing up Linux, WSL2, or Docker DIA-NN nodes.
-- `docs/three-machine-deployment.md` for the watcher/server/processor topology.
+- `docs/three-machine-deployment.md` for the acquisition agent/server/processor topology.
 - `docs/live-stack-smoke-runbook.md` for end-to-end verification.
 - `docs/app-review-guide.md` for the React `/app/*` surface.
 
 ## Processing Agent
 
-The processor services claim jobs from the main API, run pinned engine commands on local networked workers or through the optional Slurm profile, and report artifacts back under `RESULTS_ROOT`. Stable watcher imports queue the per-sample jobs; the Analysis workspace can create snapshot-based project/experiment batches with a dependency-gated DIA-NN multi-file rollup. See `docs/processing-engines.md` for network storage and BYU Slurm setup.
+The processor services claim jobs from the main API, run pinned engine commands on local networked workers or through the optional Slurm profile, and report artifacts back under `RESULTS_ROOT`. Stable acquisition-agent imports queue the per-sample jobs; the Analysis workspace can create snapshot-based project/experiment batches with a dependency-gated DIA-NN multi-file rollup. See `docs/processing-engines.md` for network storage and BYU Slurm setup.
 
 V1 pipeline execution is driven by `ProcessingPipeline.parameters`:
 
@@ -244,15 +244,15 @@ docker compose run --rm processor python manage.py run_processor_agent --once
 
 ## End-to-End Smoke Test
 
-Use this flow to prove web, watcher, processor, networking, shared storage, queueing, processing, result import, and artifact recording are functioning together:
+Use this flow to prove web, acquisition agent, processor, networking, shared storage, queueing, processing, result import, and artifact recording are functioning together:
 
 ```sh
-docker compose up -d --build web watcher processor nginx
+docker compose up -d --build web acquisition-agent processor nginx
 curl -f http://localhost:8080/readyz/
-docker compose run --rm watcher python manage.py check_agent_runtime --role watcher --write-test
+docker compose run --rm acquisition-agent python manage.py check_agent_runtime --role acquisition_agent --write-test
 docker compose run --rm processor python manage.py check_agent_runtime --role processor --engine diann --write-test
 docker compose exec web python manage.py create_e2e_smoke_fixture --code E2E-SMOKE
-docker compose run --rm watcher python manage.py run_watcher_agent --once --match-run-by-name
+docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --once --match-run-by-name
 docker compose run --rm processor python manage.py run_processor_agent --once
 docker compose exec web python manage.py verify_e2e_smoke_fixture --code E2E-SMOKE
 ```
@@ -266,15 +266,15 @@ For a more detailed live-stack checklist, including real DIA-NN file pickup, pro
 Use this flow when validating several projects and experiments with sample, HYE, PRTC, library, blank, and wash runs. It uses generated placeholder raw-like files and the repo's generic demo processor, so it does not require licensed DIA-NN or vendor tools.
 
 ```sh
-docker compose up -d --build web watcher processor nginx
+docker compose up -d --build web acquisition-agent processor nginx
 docker compose exec web python manage.py migrate
 docker compose exec web python manage.py create_tagged_operations_fixture --code-prefix OPS-TAGGED
-docker compose run --rm watcher python manage.py run_watcher_agent --once --match-run-by-name
+docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --once --match-run-by-name
 for i in $(seq 1 12); do docker compose run --rm processor python manage.py run_processor_agent --once; done
 docker compose exec web python manage.py verify_tagged_operations_fixture --code-prefix OPS-TAGGED
 ```
 
-The verifier checks current migrations, watcher imports, run/raw role alignment, HYE and PRTC `qc_program` tags, processable job queueing, completed processor jobs, result imports, artifacts, runtime manifests, and agent heartbeats.
+The verifier checks current migrations, acquisition agent imports, run/raw role alignment, HYE and PRTC `qc_program` tags, processable job queueing, completed processor jobs, result imports, artifacts, runtime manifests, and agent heartbeats.
 
 ## Lab-Drive Archive and Backup
 
@@ -289,7 +289,11 @@ MSCONNECT_STORAGE_WARN_PERCENT=80
 MSCONNECT_STORAGE_BLOCK_PERCENT=95
 ```
 
-Archive workers create zip files from managed raw files or vendor directories, verify checksums, and record both the logical `RawFileArchive` and each physical `RawFileArchiveCopy`. Active raw files are retained by default; only temporary processor workspaces are eligible for cleanup.
+The archive worker creates ZIP files from imported or processed managed raw files or vendor directories, verifies checksums, and records both the logical `RawFileArchive` and each physical `RawFileArchiveCopy`. It chooses one archive root with available capacity and writes a backup copy to every configured backup root. Active raw files are retained; archive creation does not enforce retention or delete source files.
+
+Administrators can review mounted storage capacity, project archive records, copy verification, and connected collection nodes under **Administration → Storage & archives**. Physical disks and network shares must first be mounted on the server and exposed to Docker. The page generates the Compose and `.env` setup needed to add a root; the archive worker then discovers files that need copies on its normal interval.
+
+For multiple archive roots, cold-storage boundaries, remote-host requirements, and restore guidance, see [Archive Storage Operations](docs/archive-storage-operations.md). Cold storage is currently supported only as a mounted filesystem root. The worker is single-instance; do not scale it horizontally until database-backed job claiming is added.
 
 ```sh
 docker compose exec web python manage.py storage_capacity_report --projected-files 120 --average-raw-gb 4
@@ -301,7 +305,7 @@ docker compose exec web python manage.py generate_operations_report --output /ap
 For continuous archive processing, start the archive worker with the rest of the stack:
 
 ```sh
-docker compose up -d web watcher processor archive-worker nginx
+docker compose up -d web acquisition-agent processor archive-worker nginx
 ```
 
 For real engine routing, create DIA-NN and Skyline worklists from filenames already placed under `incoming/`:
@@ -322,9 +326,9 @@ DIA-NN jobs use the default `processor` service. Skyline jobs require a compatib
 
 ## Agent Auth
 
-Watcher and processor containers authenticate to the main API with static bearer tokens:
+Acquisition agent and processor containers authenticate to the main API with static bearer tokens:
 
-- `MSCONNECT_WATCHER_TOKEN`
+- `MSCONNECT_ACQUISITION_AGENT_TOKEN`
 - `MSCONNECT_PROCESSOR_TOKEN`
 
 Supported raw-like extensions are `.raw`, `.RAW`, `.mzML`, `.mzXML`, `.wiff`, `.scan`, and vendor directory suffixes such as `.d`.

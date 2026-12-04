@@ -5,15 +5,15 @@
 
 ## Executive assessment
 
-MSConnect is a functional MVP/scaffold for a lightweight proteomics LIMS/SDMS. The web application, queue lifecycle, watcher, generic processor, shared-storage contract, archive metadata, QC/project data model, and operational preflight tooling are implemented and covered by automated tests. It is not yet a fully production-operational multi-instrument facility system: deployment still requires site-specific infrastructure, credentials, approved vendor runtimes, operational procedures, and several real-data integrations.
+MSConnect is a functional MVP/scaffold for a lightweight proteomics LIMS/SDMS. The web application, queue lifecycle, acquisition agent, generic processor, shared-storage contract, archive metadata, QC/project data model, and operational preflight tooling are implemented and covered by automated tests. It is not yet a fully production-operational multi-instrument facility system: deployment still requires site-specific infrastructure, credentials, approved vendor runtimes, operational procedures, and several real-data integrations.
 
 ## Functional today
 
 - Django web/API application with projects, experiments, samples, runs, raw files, processing jobs, artifacts, derivatives, protein/peptide IDs and quantification records.
 - React `/app/*` surface for projects, runs, processing, monitoring, QC and settings, plus the existing Django/admin routes.
-- Three-role topology: server, watcher/uploader and processor, with Compose profiles for DIA-NN, FragPipe and ProteoWizard conversion.
+- Three-role topology: server, acquisition agent/uploader and processor, with Compose profiles for DIA-NN, FragPipe and ProteoWizard conversion.
 - Filename-first worklist matching, run-name fallback, stable-file observation, idempotent imports and raw-file checksums.
-- API-authenticated watcher and processor agents with heartbeats, preflight checks, renewable processing leases, recovery of abandoned jobs, pause/drain/stop controls and restart policies.
+- API-authenticated acquisition agent and processor agents with heartbeats, preflight checks, renewable processing leases, recovery of abandoned jobs, pause/drain/stop controls and restart policies.
 - Generic processor execution with logs, result-table import, artifacts, derivatives and reproducibility `runtime-manifest.json` files.
 - Shared storage roots for incoming, immutable raw, results, archive, backup and processor references/libraries.
 - Archive/backup records, verification and restore-test commands with safe ZIP extraction; storage capacity reporting and stale-node email notification commands.
@@ -25,7 +25,7 @@ MSConnect is a functional MVP/scaffold for a lightweight proteomics LIMS/SDMS. T
 ## Tested and validated
 
 - Containerized backend validation on 2026-09-17: Django checks passed, archive restore security regression passed, and **127 tests passed with 1 skipped**.
-- Tests cover watcher ingestion, worklist matching, processing claims/leasing/recovery, archive behavior, storage reports, engine registry, settings, QC fixtures, tagged operations and complete/incomplete end-to-end fixtures.
+- Tests cover acquisition agent ingestion, worklist matching, processing claims/leasing/recovery, archive behavior, storage reports, engine registry, settings, QC fixtures, tagged operations and complete/incomplete end-to-end fixtures.
 - Compose configuration renders successfully.
 - DIA-NN image launch/version checks passed for 1.8.1, 1.9.2 and 2.0.
 - DIA-NN 1.9.2 generated a bounded spectral library from a 1,000-sequence human FASTA subset and wrote a report-library artifact.
@@ -41,13 +41,13 @@ MSConnect is a functional MVP/scaffold for a lightweight proteomics LIMS/SDMS. T
 - Deploy each server instance with durable Postgres using `docker-compose.production.yml`; SQLite is suitable only for local development and single-process demonstrations.
 - Build and push approved immutable images to a private registry: web, DIA-NN versions, ProteoWizard, FragPipe, and any Skyline/enterprise workers. Local release validation now covers DIA-NN 2.0, ProteoWizard, Skyline 26.1, and FragPipe 24.0; registry promotion still requires site policy and real-data acceptance.
 - Configure real secrets: Django secret key, agent tokens, SMTP credentials, database credentials, allowed hosts and CSRF origins. Do not use example/default tokens.
-- Install the server, watcher and processor supervisors (systemd/Compose on Linux; Scheduled Task or service on Windows) and verify boot/reboot recovery.
+- Install the server, acquisition agent and processor supervisors (systemd/Compose on Linux; Scheduled Task or service on Windows) and verify boot/reboot recovery.
 - Configure TLS/reverse proxy, DNS, firewall rules, identity provider or SSO, least-privilege service accounts and audit-log retention.
 - Define backup frequency, off-host replication, archive retention, disaster recovery RPO/RTO and periodic restore drills.
 
 ### Acquisition and processing
 
-- Validate the watcher against every instrument computer and vendor directory type actually used by the facility, including partial files, network disconnects, duplicate names and power interruption recovery.
+- Validate the acquisition agent against every instrument computer and vendor directory type actually used by the facility, including partial files, network disconnects, duplicate names and power interruption recovery.
 - Run a full two-experiment/20-file lifecycle with real files: worklist creation, ingest, conversion, DIA-NN search, result import, QC, archive and restore.
 - Make the RAW conversion handoff explicit in production orchestration; DIA-NN direct vendor-RAW support is not validated here.
 - Approve and mirror site-specific DIA-NN binaries/licenses and test memory, CPU, disk and runtime limits on the beefy processor host.

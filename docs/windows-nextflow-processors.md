@@ -63,7 +63,7 @@ processor token for all three nodes. Use the Windows Task Scheduler helper below
 at user logon. Keep the three agents on the same shared mount paths.
 
 Install and sign in to Tailscale on the server, each Windows processor host, and
-the watcher hosts. Keep Tailscale on the Windows host only; Tailscale documents
+the acquisition-agent hosts. Keep Tailscale on the Windows host only; Tailscale documents
 that running it both on Windows and inside WSL2 can break nested encrypted
 traffic. Enable MagicDNS or use the server's Tailscale IP in the API URL. Confirm
 from Windows with `tailscale ping <server-name>` and from WSL with

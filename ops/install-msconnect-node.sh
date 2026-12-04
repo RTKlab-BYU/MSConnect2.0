@@ -8,7 +8,7 @@ usage() {
   cat <<'EOF'
 Usage: install-msconnect-node.sh --role ROLE --project-dir PATH --env-file PATH
 
-ROLE must be one of: server, watcher, processor, archive
+ROLE must be one of: server, acquisition-agent, processor, archive (watcher is a legacy alias)
 The env file may define MSCONNECT_COMPOSE_SERVICES; otherwise a safe default is used.
 Run as root on a Linux host with Docker Compose v2 installed.
 EOF
@@ -29,10 +29,10 @@ done
 
 case "$role" in
   server) default_services="web nginx" ;;
-  watcher) default_services="watcher" ;;
+  acquisition-agent|watcher) default_services="acquisition-agent" ;;
   processor) default_services="processor" ;;
   archive) default_services="archive-worker" ;;
-  *) echo "--role must be server, watcher, processor, or archive" >&2; exit 2 ;;
+  *) echo "--role must be server, acquisition-agent, processor, or archive" >&2; exit 2 ;;
 esac
 
 [[ "$(id -u)" == 0 ]] || { echo "run as root" >&2; exit 1; }
@@ -46,6 +46,7 @@ docker compose version >/dev/null || { echo "Docker Compose v2 is required" >&2;
 # a second compose file in the checkout cannot change the systemd deployment.
 compose_services="$(awk -F= '$1 == "MSCONNECT_COMPOSE_SERVICES" {print substr($0, index($0,"=")+1); exit}' "$env_file")"
 compose_services="${compose_services:-$default_services}"
+compose_services="$(printf '%s\n' "$compose_services" | sed -E 's/(^|[[:space:]])watcher([[:space:]]|$)/\1acquisition-agent\2/g')"
 [[ "$compose_services" != *";"* && "$compose_services" != *"&&"* ]] || {
   echo "invalid MSCONNECT_COMPOSE_SERVICES" >&2; exit 2;
 }

@@ -3,7 +3,7 @@
 The frontend profile changes visible navigation at build time. It does not set the primary lab/workspace name shown in the header, and it does not provide data isolation by itself. Configure the header name in **Administration → Global settings → Instance identity**. Kelly Lab, the facility, and any future `$10Proteome` installation must continue to use separate deployments, databases, and storage roots.
 
 Set `MSCONNECT_INSTANCE_PROFILE` in the build environment before creating the
-shared web, watcher, and archive-worker image. Compose passes it to the Docker
+shared web, acquisition agent, and archive-worker image. Compose passes it to the Docker
 build for all three services so they cannot overwrite the same image tag with
 different navigation bundles:
 
@@ -15,7 +15,7 @@ For a facility image, set `MSCONNECT_INSTANCE_PROFILE=facility` in the
 deployment `.env` or shell, then run:
 
 ```sh
-docker compose build web watcher archive-worker
+docker compose build web acquisition-agent archive-worker
 ```
 
 For Kelly, omit the variable or set it to `kelly`. Production release images

@@ -17,7 +17,7 @@ The project Analysis view exposes metadata/organism override, project library re
 
 ## Development container
 
-`docker-compose.diann-dev.yml` builds an isolated processor image without replacing the main MSConnect web, watcher, or processor services. It binds the existing raw, results, and shared host paths read-only for inputs/references and writable for results. The live shared reference directory must be mounted at `/data/shared` on both the API and processor.
+`docker-compose.diann-dev.yml` builds an isolated processor image without replacing the main MSConnect web, acquisition-agent, or processor services. It binds the existing raw, results, and shared host paths read-only for inputs/references and writable for results. The live shared reference directory must be mounted at `/data/shared` on both the API and processor.
 
 Build and inspect the image:
 
@@ -35,4 +35,4 @@ The admin panel creates a processor row and per-machine key, then provides insta
 
 ## Verification
 
-Use `manage.py check`, `manage.py makemigrations --check --dry-run`, the processor and acquisition watcher tests, and the frontend build/lint/worklist tests after changes. Validate a representative mzML or vendor RAW acquisition against the intended full reference before enabling a processor for live work. The tiny repository demo FASTA is only a container-launch fixture and cannot validate biological identifications.
+Use `manage.py check`, `manage.py makemigrations --check --dry-run`, the processor and acquisition-agent checks, and the frontend build/lint/worklist checks after changes. Validate a representative mzML or vendor RAW acquisition against the intended full reference before enabling a processor for live work. The tiny repository demo FASTA is only a container-launch fixture and cannot validate biological identifications.

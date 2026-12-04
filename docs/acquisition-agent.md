@@ -1,4 +1,4 @@
-# Acquisition-computer watcher
+# Acquisition agents on instrument computers
 
 The production acquisition mode is `staged-direct-upload`. Install one copy of
 the repository on each Windows MS computer and run one scheduled task. The
@@ -10,7 +10,7 @@ deletes or modifies that source tree.
 Create an `AcquisitionAgent` in Django admin (or through `/api/acquisition-agents/`):
 
 - `name`: the computer name, for example `ms01`
-- `token_label`: the matching label in `MSCONNECT_WATCHER_TOKENS`
+- `token_label`: the matching label in `MSCONNECT_ACQUISITION_AGENT_TOKENS`
 - `source_root`: the approved path on that computer, for example `C:\\MSData\\VendorOutput`
 
 Add an `AcquisitionRoute` for each simultaneous project or experiment. A route
@@ -28,9 +28,9 @@ mode: worklist
 worklist: 7
 ```
 
-The watcher creates missing nested source-prefix and spool directories. To
+The acquisition agent creates missing nested source-prefix and spool directories. To
 change a computer's source root, use `propose-source-root`, verify the path on
-the computer, then use `approve-source-root`. The watcher reports its local
+the computer, then use `approve-source-root`. The acquisition agent reports its local
 validation but cannot approve a root by itself.
 
 ## Windows installation
@@ -63,8 +63,8 @@ MSCONNECT_AGENT_STATE_DB=C:\MSConnect2\data\upload-state.sqlite3
 MSCONNECT_CONFIG_REFRESH_SECONDS=60
 MSCONNECT_UPLOAD_CHUNK_SIZE_BYTES=8388608
 MSCONNECT_DELETE_SPOOL_AFTER_UPLOAD=1
-WATCHER_INTERVAL_SECONDS=60
-WATCHER_STABILITY_CHECKS=2
+ACQUISITION_AGENT_INTERVAL_SECONDS=60
+ACQUISITION_AGENT_STABILITY_CHECKS=2
 MSCONNECT_AGENT_HEALTH_DIR=C:\ProgramData\MSConnect\health
 MSCONNECT_RELEASE_VERSION=0663117c54fb12249fa0350f06bcc802ea18b914
 MSCONNECT_IMAGE=python-native
@@ -75,7 +75,7 @@ route configuration supplies the project, worklist entries, experiment, and
 nested source prefixes; no project ID needs to be edited into the computer
 `.env` for each new project. Worklist routes only stage filenames assigned to
 that route's active worklist, and the server checks the route token and exact
-run assignment again when an upload session is created. The watcher includes
+run assignment again when an upload session is created. The acquisition agent includes
 the source path and file fingerprint in its upload request so a retry after a
 lost response reuses the same upload session.
 
@@ -108,7 +108,7 @@ in `C:\MSConnect2\data\upload-state.sqlite3` for retry.
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 Set-Location C:\MSConnect2
-.\ops\install-msconnect-watcher.ps1 `
+.\ops\install-msconnect-acquisition-agent.ps1 `
   -ProjectDir C:\MSConnect2 `
   -EnvFile C:\MSConnect2\.env `
   -PythonExe C:\MSConnect2\.venv\Scripts\python.exe `

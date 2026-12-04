@@ -65,6 +65,9 @@ project_name="${project_name:-$(basename "$project_dir")}"
 services_text="${MSCONNECT_COMPOSE_SERVICES:-$(dotenv_value MSCONNECT_COMPOSE_SERVICES)}"
 services_text="${services_text:-web nginx}"
 read -r -a services <<< "$services_text"
+for index in "${!services[@]}"; do
+  [[ "${services[$index]}" != "watcher" ]] || services[$index]="acquisition-agent"
+done
 [[ "${#services[@]}" -gt 0 ]] || { echo "at least one Compose service is required" >&2; exit 2; }
 for service in "${services[@]}"; do
   [[ "$service" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "invalid Compose service: $service" >&2; exit 2; }

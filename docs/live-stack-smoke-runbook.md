@@ -3,7 +3,7 @@
 Use this runbook to verify the minimum live path for MSConnect:
 
 - web/API is reachable
-- watcher can pick up files from an instrument share
+- acquisition agent can pick up files from an instrument share
 - raw files are copied into managed storage
 - worklist filenames are used to link files to runs and projects
 - DIA-NN jobs are queued and completed
@@ -17,7 +17,7 @@ This assumes a single local or lab deployment with the repo's Docker Compose ser
 Before a new manual pass, stop the worker containers that are holding old queue state and clear transient processing rows:
 
 ```sh
-docker compose stop watcher processor processor-pwiz
+docker compose stop acquisition-agent processor processor-pwiz
 docker compose exec web python manage.py cleanup_processing_state
 ```
 
@@ -31,7 +31,7 @@ Start the API stack first:
 docker compose up -d --build web nginx
 ```
 
-For a real DIA-NN run, bring up the watcher and DIANN worker together:
+For a real DIA-NN run, bring up the acquisition agent and DIANN worker together:
 
 ```sh
 make diann-up
@@ -51,7 +51,7 @@ If `readyz` fails, stop here and fix the runtime before testing file ingest.
 Run the agent preflight checks from the agent containers themselves:
 
 ```sh
-docker compose run --rm watcher python manage.py check_agent_runtime --role watcher --write-test
+docker compose run --rm acquisition-agent python manage.py check_agent_runtime --role acquisition_agent --write-test
 docker compose run --rm processor python manage.py check_agent_runtime --role processor --engine diann --write-test
 ```
 
@@ -65,7 +65,7 @@ For a pure end-to-end smoke test, create the repository's minimal fixture:
 docker compose exec web python manage.py create_e2e_smoke_fixture --code E2E-SMOKE
 ```
 
-To stage a real verified raw into the watcher input root for the same one-file path, point the smoke fixture at the source file directly:
+To stage a real verified raw into the acquisition agent input root for the same one-file path, point the smoke fixture at the source file directly:
 
 ```sh
 docker compose exec web python manage.py create_e2e_smoke_fixture \
@@ -96,19 +96,19 @@ docker compose exec web python manage.py create_filename_worklist \
   --filename SampleB.mzML
 ```
 
-Then copy or mount the real files into `INCOMING_RAW_ROOT` so the watcher can match them without guessing.
+Then copy or mount the real files into `INCOMING_RAW_ROOT` so the acquisition agent can match them without guessing.
 
-## 4. Test Watcher Pickup
+## 4. Test Acquisition agent Pickup
 
-Run the watcher once to process the current incoming queue:
+Run the acquisition agent once to process the current incoming queue:
 
 ```sh
-docker compose run --rm watcher python manage.py run_watcher_agent --once --match-run-by-name
+docker compose run --rm acquisition-agent python manage.py run_acquisition_agent --once --match-run-by-name
 ```
 
 Expected results:
 
-- the watcher reports created or reused imports
+- the acquisition agent reports created or reused imports
 - raw files are copied into `RAW_FILE_STORAGE_ROOT`
 - imported raw files are linked to the matching run
 - the run and project become visible in the project workspace
@@ -117,7 +117,7 @@ If you are testing a real folder from an MS computer, start with one folder from
 
 ## 5. Test DIA-NN Processing
 
-Leave the DIANN worker running and watch it claim queued jobs after the watcher import:
+Leave the DIANN worker running and watch it claim queued jobs after the acquisition agent import:
 
 ```sh
 docker compose logs -f processor
@@ -174,7 +174,7 @@ Use these checks when something fails:
 
 ```sh
 docker compose ps -a
-docker compose logs --tail=100 web watcher processor nginx archive-worker
+docker compose logs --tail=100 web acquisition-agent processor nginx archive-worker
 docker compose exec web python manage.py check
 docker compose exec web python manage.py generate_operations_report --output /tmp/msconnect-operations.txt
 ```
@@ -182,7 +182,7 @@ docker compose exec web python manage.py generate_operations_report --output /tm
 Common failure causes:
 
 - the API container is not running or not reachable at the configured base URL
-- watcher or processor tokens are missing or mismatched
+- acquisition agent or processor tokens are missing or mismatched
 - `INCOMING_RAW_ROOT`, `RAW_FILE_STORAGE_ROOT`, or `RESULTS_ROOT` do not point to mounted directories
 - the worklist was not created before the files were dropped
 - the expected filename in the worklist does not match the actual file name

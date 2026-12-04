@@ -47,7 +47,6 @@ required=(
   DJANGO_DB_PASSWORD
   MSCONNECT_PRODUCTION
   POSTGRES_DATA_HOST_PATH
-  MSCONNECT_WATCHER_TOKEN
   MSCONNECT_PROCESSOR_TOKEN
   MSCONNECT_IMAGE
   MSCONNECT_DATA_HOST_PATH
@@ -69,16 +68,21 @@ for name in "${required[@]}"; do
   fi
 done
 
+if [[ -z "$(dotenv_value MSCONNECT_ACQUISITION_AGENT_TOKEN)" && -z "$(dotenv_value MSCONNECT_WATCHER_TOKEN)" ]]; then
+  echo "Missing required production variable: MSCONNECT_ACQUISITION_AGENT_TOKEN (or legacy MSCONNECT_WATCHER_TOKEN)" >&2
+  exit 1
+fi
+
 msconnect_image="$(dotenv_value MSCONNECT_IMAGE)"
 if [[ "${msconnect_image}" == *":local" || "${msconnect_image}" == "msconnect:site" ]]; then
   echo "MSCONNECT_IMAGE must reference an approved release image, not a local/default tag" >&2
   exit 1
 fi
 
-for name in DJANGO_SECRET_KEY DJANGO_DB_PASSWORD MSCONNECT_WATCHER_TOKEN MSCONNECT_PROCESSOR_TOKEN; do
+for name in DJANGO_SECRET_KEY DJANGO_DB_PASSWORD MSCONNECT_ACQUISITION_AGENT_TOKEN MSCONNECT_WATCHER_TOKEN MSCONNECT_PROCESSOR_TOKEN; do
   value="$(dotenv_value "${name}")"
   case "${value}" in
-    change-me|watcher-token|processor-token|replace-me|replace-with-*|*-local-only)
+    change-me|watcher-token|acquisition-agent-token|processor-token|replace-me|replace-with-*|*-local-only)
       echo "${name} still contains a development placeholder" >&2
       exit 1
       ;;
