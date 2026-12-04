@@ -7,6 +7,7 @@ from .models import (
     AnalysisPreset,
     DeploymentRelease,
     DeploymentSetting,
+    DiannPreset,
     DirectUploadSession,
     Experiment,
     Facility,
@@ -135,6 +136,13 @@ class AnalysisPresetAdmin(admin.ModelAdmin):
     list_display = ("code", "name", "analysis_type", "active", "updated_at")
     search_fields = ("code", "name", "description")
     list_filter = ("analysis_type", "active")
+
+
+@admin.register(DiannPreset)
+class DiannPresetAdmin(admin.ModelAdmin):
+    list_display = ("name", "project", "active", "updated_at")
+    search_fields = ("name", "description", "project__code")
+    list_filter = ("active",)
 
 
 @admin.register(ProjectIntakeRequest)

@@ -13,6 +13,7 @@ import type {
   MembershipRole,
   AnalysisBatch,
   AnalysisPreset,
+  DiannPreset,
   ReferenceAsset,
   ChromatogramsResponse,
   CurrentUser,
@@ -79,6 +80,7 @@ export const queryKeys = {
   projectResearcherStatus: (id: number, params?: ListParams) => ["project", id, "researcher-status", params] as const,
   projectDiannPreflight: (id: number, params?: ListParams) => ["project", id, "diann-preflight", params] as const,
   analysisPresets: (params?: ListParams) => ["analysis-presets", params] as const,
+  diannPresets: (params?: ListParams) => ["diann-presets", params] as const,
   fileMatchExceptions: (params?: ListParams) => ["file-match-exceptions", params] as const,
   pipelineEvents: (params?: ListParams) => ["pipeline-events", params] as const,
   projectProcessingJobs: (id: number) => ["project", id, "processing-jobs"] as const,
@@ -296,8 +298,27 @@ export function fetchProjectDiannPreflight(id: number, params?: ListParams): Pro
   return getResource<DiannPreflightResponse>(`/projects/${id}/diann-preflight/${query.toString() ? `?${query}` : ""}`);
 }
 
-export function updateProjectDiannSettings(id: number, experiment: number, settings: Record<string, unknown>, sampleType = "real_sample") {
-  return patchResource<DiannPreflightResponse>(`/projects/${id}/diann-settings/?experiment=${experiment}`, { settings, sample_type: sampleType });
+export function fetchDiannPresets(params?: ListParams): Promise<Paginated<DiannPreset>> {
+  return paginatedResource<DiannPreset>("/diann-presets/", { active: "true", ordering: "name", ...params });
+}
+
+export function createDiannPreset(payload: Pick<DiannPreset, "project" | "name" | "description" | "organisms" | "settings">): Promise<DiannPreset> {
+  return postResource<DiannPreset>("/diann-presets/", payload);
+}
+
+export function updateProjectDiannSettings(
+  id: number,
+  experiment: number,
+  settings: Record<string, unknown>,
+  sampleType = "real_sample",
+  options: { presetId?: number | null; organisms?: string[] } = {},
+) {
+  return patchResource<DiannPreflightResponse>(`/projects/${id}/diann-settings/?experiment=${experiment}`, {
+    settings,
+    sample_type: sampleType,
+    preset_id: options.presetId ?? null,
+    ...(options.organisms ? { organisms: options.organisms } : {}),
+  });
 }
 
 export function fetchPipelineEvents(params?: ListParams): Promise<Paginated<PipelineEvent>> {

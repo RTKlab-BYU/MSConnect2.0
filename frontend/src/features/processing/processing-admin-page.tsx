@@ -40,6 +40,7 @@ const controlLabels: Record<(typeof controlOptions)[number], string> = {
 export default function ProcessingAdminPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams] = useSearchParams();
   const nodeSection = ["acquisition_agent", "watcher"].includes(searchParams.get("type") ?? "") ? "acquisition_agent" : "processor";
+  const selectedNodeId = searchParams.get("node") ?? "";
   const isAcquisitionAgent = nodeSection === "acquisition_agent";
   const [typeFilter, setTypeFilter] = useState("all");
   const nodesQuery = useQuery({
@@ -79,7 +80,7 @@ export default function ProcessingAdminPage({ embedded = false }: { embedded?: b
   });
 
   const nodes = (nodesQuery.data?.results ?? []).filter((node) => (["watcher", "acquisition_agent"].includes(node.node_type.toLowerCase())) === isAcquisitionAgent);
-  const visibleNodes = nodes.filter((node) => isAcquisitionAgent || typeFilter === "all" || node.node_type === typeFilter);
+  const visibleNodes = nodes.filter((node) => (!selectedNodeId || String(node.id) === selectedNodeId) && (isAcquisitionAgent || typeFilter === "all" || node.node_type === typeFilter));
   const engines = summarizeEngines(nodes);
   const redNodes = nodes.filter((node) => node.health === "red").length;
   const yellowNodes = nodes.filter((node) => node.health === "yellow").length;
@@ -220,9 +221,9 @@ function NodeAdminCard({
     ? node.settings.diann_installations.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
     : [];
   const diannInstallSummary = diannInstallations.length
-    ? diannInstallations.map((item) => `${String(item.version ?? "unknown")}: ${String(item.wsl_executable ?? item.windows_executable ?? "path unavailable")}`).join("; ")
+    ? diannInstallations.map((item) => `${numericVersion(item.version)}: ${String(item.wsl_executable ?? item.windows_executable ?? "path unavailable")}`).join("; ")
     : Array.isArray(node.settings.diann_available_versions)
-      ? node.settings.diann_available_versions.map(String).join(", ")
+      ? node.settings.diann_available_versions.map(numericVersion).join(", ")
       : "Not reported";
 
   return (
@@ -341,6 +342,10 @@ function NodeAdminCard({
       </CardContent>
     </Card>
   );
+}
+
+function numericVersion(value: unknown): string {
+  return String(value ?? "").match(/\d+(?:\.\d+){0,3}/)?.[0] ?? "Not reported";
 }
 
 function JobProgress({ job }: { job: ProcessingJob }) {

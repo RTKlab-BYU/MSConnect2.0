@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { MetricCard, PageHero } from "@/components/layout/page-section";
@@ -40,9 +41,9 @@ export default function MonitoringPage() {
   }, [active, failed, feed.lastUpdatedAt, rawFiles]);
 
   const statusText = useMemo(() => {
-    if (feed.reconnecting) return "Reconnecting and reconciling snapshot";
-    if (feed.connected) return "Polling fallback connected";
-    return "Polling fallback interrupted";
+    if (feed.reconnecting) return "Refreshing live status";
+    if (feed.connected) return "Live status updating";
+    return "Live status unavailable";
   }, [feed.connected, feed.reconnecting]);
 
   return (
@@ -132,7 +133,11 @@ function NodeGroup({ title, description, nodes, empty }: { title: string; descri
       {nodes.map((node) => {
         const metadata = node.metadata ?? {};
         const online = node.seconds_since_heartbeat !== null && node.seconds_since_heartbeat <= 120 && node.health !== "red";
-        return <div key={node.id} className="rounded-xl border bg-background/50 p-3">
+        const isAgent = ["watcher", "acquisition_agent"].includes(node.node_type.toLowerCase());
+        const nodeHref = isAgent
+          ? `/admin/nodes?view=compute&type=acquisition_agent&node=${node.id}`
+          : `/admin/nodes?view=compute&type=processor&node=${node.id}`;
+        return <Link key={node.id} to={nodeHref} className="block rounded-xl border bg-background/50 p-3 transition-colors hover:border-primary/50 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <div className="flex items-start justify-between gap-2">
             <div><div className="font-semibold">{node.name}</div><div className="text-xs text-muted-foreground">{node.node_type} · {online ? "heartbeat current" : "heartbeat overdue/offline"}</div></div>
             <StatusBadge status={node.status} />
@@ -142,7 +147,7 @@ function NodeGroup({ title, description, nodes, empty }: { title: string; descri
           {metadata.candidate_count !== undefined ? <div className="mt-1 text-xs">Current scan: {String(metadata.candidate_count)} candidates · {String(metadata.uploads_completed_this_scan ?? 0)} uploaded</div> : null}
           {metadata.latest_candidate ? <div className="mt-1 break-all text-xs text-muted-foreground">Latest candidate: {String(metadata.latest_candidate)}{metadata.latest_route ? ` · ${String(metadata.latest_route)}` : ""} · {String(metadata.latest_activity ?? "")}</div> : null}
           {Object.keys(node.active_control ?? {}).length ? <pre className="mt-2 max-h-24 overflow-auto rounded bg-muted/50 p-2 text-[10px]">{JSON.stringify(node.active_control, null, 2)}</pre> : null}
-        </div>;
+        </Link>;
       })}
       {!nodes.length ? <div className="rounded-xl border p-4 text-sm text-muted-foreground">{empty}</div> : null}
     </CardContent>

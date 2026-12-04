@@ -60,6 +60,19 @@ export type AnalysisPreset = {
   updated_at: string;
 };
 
+export type DiannPreset = {
+  id: EntityId;
+  project: EntityId | null;
+  created_by: EntityId | null;
+  name: string;
+  description: string;
+  organisms: string[];
+  settings: Record<string, unknown>;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
 export type FileMatchException = {
   id: EntityId;
   raw_file: EntityId;
@@ -779,6 +792,7 @@ export type DiannPreflightResponse = {
   speclib_mode: string;
   reference_assets: Record<string, unknown>;
   sample_type_presets: Record<string, Record<string, unknown>>;
+  sample_type_preset_refs: Record<string, EntityId>;
   settings: Record<string, unknown>;
   performance_tags: Record<string, unknown>;
   experimental_tags: Record<string, unknown>;

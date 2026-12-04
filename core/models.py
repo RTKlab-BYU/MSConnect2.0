@@ -1341,6 +1341,37 @@ class ReferenceAsset(TimestampedModel):
         return f"{self.asset_type}: {self.filename} ({self.checksum_sha256[:12]})"
 
 
+class DiannPreset(TimestampedModel):
+    """Reusable DIA-NN settings, either a shared base preset or project custom preset."""
+
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name="diann_presets",
+        blank=True,
+        null=True,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_diann_presets",
+        blank=True,
+        null=True,
+    )
+    name = models.CharField(max_length=128)
+    description = models.TextField(blank=True)
+    organisms = models.JSONField(default=list, blank=True)
+    settings = models.JSONField(default=dict, blank=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("project_id", "name", "id")
+        unique_together = (("project", "name"),)
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.project.code if self.project_id else 'shared'})"
+
+
 class Protein(TimestampedModel):
     accession = models.CharField(max_length=128)
     gene_symbol = models.CharField(max_length=128, blank=True)

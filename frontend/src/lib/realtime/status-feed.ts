@@ -9,7 +9,7 @@ import {
   queryKeys,
 } from "@/lib/api/queries";
 
-const DASHBOARD_POLL_MS = 20_000;
+const DASHBOARD_POLL_MS = 10_000;
 
 function jitter() {
   return Math.round(Math.random() * 4_000);

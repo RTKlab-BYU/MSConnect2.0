@@ -93,6 +93,7 @@ from .models import (
     DeploymentRelease,
     DeploymentSetting,
     DerivativeStatus,
+    DiannPreset,
     DirectUploadSession,
     DirectUploadStatus,
     Experiment,
@@ -273,6 +274,12 @@ class ProjectMembershipSerializer(BaseSerializer):
 class AnalysisPresetSerializer(BaseSerializer):
     class Meta(BaseSerializer.Meta):
         model = AnalysisPreset
+
+
+class DiannPresetSerializer(BaseSerializer):
+    class Meta(BaseSerializer.Meta):
+        model = DiannPreset
+        read_only_fields = ("created_by",)
 
 
 class SampleManifestRowSerializer(BaseSerializer):
@@ -3984,6 +3991,50 @@ class AnalysisPresetViewSet(AuthenticatedModelViewSet):
         return queryset
 
 
+class DiannPresetViewSet(AuthenticatedModelViewSet):
+    queryset = DiannPreset.objects.select_related("project", "created_by")
+    serializer_class = DiannPresetSerializer
+    search_fields = ("name", "description")
+    ordering_fields = ("name", "created_at", "updated_at")
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if not is_admin(self.request.user):
+            project_ids = accessible_project_ids(self.request.user)
+            queryset = queryset.filter(Q(project__isnull=True) | Q(project_id__in=project_ids))
+        project_id = self.request.query_params.get("project")
+        if project_id:
+            queryset = queryset.filter(Q(project__isnull=True) | Q(project_id=project_id))
+        active = self.request.query_params.get("active")
+        if active in {"1", "true", "True"}:
+            queryset = queryset.filter(active=True)
+        return queryset
+
+    def perform_create(self, serializer):
+        project = serializer.validated_data.get("project")
+        if project is None and not is_admin(self.request.user):
+            raise PermissionDenied("Only admins can create shared DIA-NN base presets.")
+        if project is not None and not is_admin(self.request.user) and project.owner_id != self.request.user.pk:
+            raise PermissionDenied("Only the project owner can create project DIA-NN presets.")
+        serializer.save(created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        project = serializer.instance.project
+        if (project is None and not is_admin(self.request.user)) or (
+            project is not None and not is_admin(self.request.user) and project.owner_id != self.request.user.pk
+        ):
+            raise PermissionDenied("Only the owner can edit this DIA-NN preset.")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        project = instance.project
+        if (project is None and not is_admin(self.request.user)) or (
+            project is not None and not is_admin(self.request.user) and project.owner_id != self.request.user.pk
+        ):
+            raise PermissionDenied("Only the owner can remove this DIA-NN preset.")
+        instance.delete()
+
+
 class SampleManifestViewSet(AuthenticatedModelViewSet):
     queryset = SampleManifest.objects.select_related("experiment", "experiment__project", "analysis_preset", "uploaded_by")
     serializer_class = SampleManifestSerializer
@@ -6363,6 +6414,8 @@ class ProjectViewSet(AuthenticatedModelViewSet):
     @action(detail=True, methods=["patch"], url_path="diann-settings")
     def diann_settings(self, request, pk=None):
         project = self.get_object()
+        if not is_admin(request.user) and project.owner_id != request.user.pk:
+            raise PermissionDenied("Only the project owner can save DIA-NN settings.")
         experiment = _resolve_experiment_for_project(
             project_id=project.id,
             experiment_id=_int_or_none(request.query_params.get("experiment") or request.data.get("experiment")),
@@ -6379,6 +6432,17 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         if not pipeline:
             raise ValidationError({"settings": "This experiment does not have a project processing pipeline yet."})
 
+        preset_id = _int_or_none(request.data.get("preset_id"))
+        selected_preset = None
+        if preset_id:
+            selected_preset = DiannPreset.objects.filter(pk=preset_id, active=True).filter(
+                Q(project__isnull=True) | Q(project=project)
+            ).first()
+            if not selected_preset:
+                raise ValidationError({"preset_id": "Choose an active shared or project DIA-NN preset."})
+        organisms = request.data.get("organisms")
+        normalized_organisms = _normalize_organisms(organisms) if organisms is not None else None
+
         incoming = request.data.get("settings", request.data.get("experimental_tags", {}))
         sample_type = str(request.data.get("sample_type") or "real_sample").strip().lower()
         allowed_sample_types = {"real_sample", "qc_hye", "blank", "library"}
@@ -6388,6 +6452,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             raise ValidationError({"settings": "Settings must be a JSON object."})
         project_parameters = (worklist.metadata or {}).get("processing_plan") or pipeline.parameters or {}
         sample_presets = dict(project_parameters.get("diann_sample_type_presets") or {})
+        sample_preset_refs = dict(project_parameters.get("diann_sample_type_preset_refs") or {})
         current_parameters = {key: value for key, value in project_parameters.items() if key != "diann_sample_type_presets"}
         current = normalize_diann_settings(current_parameters)
         proposed = normalize_diann_settings(incoming)
@@ -6407,9 +6472,14 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         if validation_errors:
             raise ValidationError({"settings": validation_errors})
         sample_presets[sample_type] = merged
+        if selected_preset:
+            sample_preset_refs[sample_type] = selected_preset.id
+        else:
+            sample_preset_refs.pop(sample_type, None)
         pipeline.parameters = {
             **project_parameters,
             "diann_sample_type_presets": sample_presets,
+            "diann_sample_type_preset_refs": sample_preset_refs,
             **{key: value for key, value in merged.items() if key not in {"tags", "settings", "options"}},
             "settings": merged,
             "tags": merged["tags"],
@@ -6419,13 +6489,25 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         worklist_metadata = dict(worklist.metadata or {})
         worklist_metadata["processing_plan"] = pipeline.parameters
         worklist.save(update_fields=["metadata", "updated_at"])
+        if normalized_organisms is not None:
+            experiment_metadata = dict(experiment.metadata or {})
+            diann_metadata = dict(experiment_metadata.get("diann") or {})
+            diann_metadata["organisms"] = normalized_organisms
+            experiment_metadata["diann"] = diann_metadata
+            experiment.metadata = experiment_metadata
+            experiment.save(update_fields=["metadata", "updated_at"])
         record_pipeline_event(
             event_type=PipelineEventType.SETTINGS_UPDATED,
             project=project,
             experiment=experiment,
             actor=request.user,
             message="Project DIA-NN settings updated.",
-            payload={"pipeline_id": pipeline.id, "experimental_tags": merged["tags"]["experimental"]},
+            payload={
+                "pipeline_id": pipeline.id,
+                "preset_id": selected_preset.id if selected_preset else None,
+                "organisms": normalized_organisms,
+                "experimental_tags": merged["tags"]["experimental"],
+            },
         )
         return Response(self._build_diann_preflight(project, experiment=experiment))
 
@@ -7188,6 +7270,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 **((( _deployment_setting().metadata or {}).get("diann") or {}).get("sample_type_presets") or {}),
                 **(parameters.get("diann_sample_type_presets") or {}),
             },
+            "sample_type_preset_refs": parameters.get("diann_sample_type_preset_refs") or {},
             "settings": normalized,
             "performance_tags": tags.get("performance") or {},
             "experimental_tags": tags.get("experimental") or {},
