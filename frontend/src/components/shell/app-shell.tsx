@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, ClipboardList, FlaskConical, LogOut, Microscope, Search, Settings2, Users } from "lucide-react";
+import { Activity, FlaskConical, LogOut, Microscope, Search, Settings2, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 
@@ -7,7 +7,6 @@ import { CommandPalette } from "@/components/shell/command-palette";
 import { Button } from "@/components/ui/button";
 import { fetchCurrentUser, queryKeys, resendMyVerification } from "@/lib/api/queries";
 import { csrfToken } from "@/lib/api/client";
-import { isFacilityProfile } from "@/lib/instance-profile";
 import { isOperatorRole } from "@/lib/ui-surface";
 import { cn } from "@/lib/utils";
 import { useUiStore } from "@/store/ui-store";
@@ -18,11 +17,6 @@ const primaryItems = [
   { to: "/monitoring", label: "Live status", icon: Activity, operatorOnly: true },
   { to: "/settings", label: "Operations", icon: Settings2, adminOnly: true },
   { to: "/admin/users", label: "Administration", icon: Users, adminOnly: true },
-];
-
-const facilityItems = [
-  { to: "/submissions", label: "Submissions", icon: ClipboardList },
-  { to: "/intake", label: "Intake queue", icon: ClipboardList, operatorOnly: true },
 ];
 
 export function AppShell() {
@@ -40,7 +34,6 @@ export function AppShell() {
   });
   const items = [
     ...primaryItems.filter((item) => (!item.operatorOnly || operator) && (!item.adminOnly || admin)),
-    ...(isFacilityProfile ? facilityItems.filter((item) => !item.operatorOnly || operator) : []),
   ];
 
   async function signOut() {
