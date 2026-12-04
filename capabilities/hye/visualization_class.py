@@ -209,7 +209,7 @@ class ProteinVisualizer:
         for pair_idx in range(len(pair_df)):
             center = pair_idx * 3 + 1
             ax.text(
-                center, -0.21, f'HYE {pair_idx + 1}',
+                center, -0.21, f'QC Pair {pair_idx + 1}',
                 transform=ax.get_xaxis_transform(), ha='center', va='top',
                 fontsize=11, fontweight='bold', color='#263750', clip_on=False,
             )
@@ -306,7 +306,7 @@ class ProteinVisualizer:
                 positions.append(position)
                 box_data.append(values.to_numpy())
                 box_species.append(species)
-                box_pair_labels.append(f'HYE {pair_order.index(pair_id) + 1}')
+                box_pair_labels.append(f'QC Pair {pair_order.index(pair_id) + 1}')
 
         if not box_data:
             print("No valid positive protein ratios found for boxplots")
@@ -342,7 +342,7 @@ class ProteinVisualizer:
 
         if group_by == 'pair':
             ax.set_xticks(pair_centers)
-            ax.set_xticklabels([f'HYE {i}' for i in range(1, len(pair_order) + 1)],
+            ax.set_xticklabels([f'QC Pair {i}' for i in range(1, len(pair_order) + 1)],
                                rotation=0, ha='center')
             ax.set_xlabel('')
             title = 'Protein ratios by HYE pair'
