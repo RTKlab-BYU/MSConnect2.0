@@ -86,7 +86,7 @@ def import_raw_path(
             experiment=experiment,
             run=matched_run,
             to_status=RawFileStatus.DISCOVERED,
-            message="Watcher discovered a legacy raw file.",
+            message="Acquisition agent discovered a legacy raw file.",
             payload={"source_path": str(source_path.resolve()), "filename": source_path.name},
         )
 
@@ -104,7 +104,7 @@ def import_raw_path(
             experiment=experiment,
             run=matched_run,
             to_status=RawFileStatus.IMPORTED,
-            message="Watcher uploaded raw file into managed storage.",
+            message="Acquisition agent uploaded raw file into managed storage.",
             payload={"source_path": str(source_path.resolve()), "storage_path": str(destination.resolve())},
         )
 

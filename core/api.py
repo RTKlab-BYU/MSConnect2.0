@@ -69,6 +69,7 @@ from core.services.worklist_generation import (
     namespace_generated_worklist,
     validate_generated_hye_pairs,
 )
+from core.storage_ops import capacity_report, configured_roots
 from ingest.result_import import ResultTableImportError, import_diann_report, import_result_tables
 from ingest.services import build_storage_path, find_run_for_path, parse_filename_metadata, record_ingestion_failure
 from msconnect.health import readiness_snapshot
@@ -125,6 +126,7 @@ from .models import (
     ProteinIdentification,
     ProteinQuant,
     QcProgram,
+    QcStandard,
     RawFile,
     RawFileArchive,
     RawFileArchiveCopy,
@@ -205,6 +207,9 @@ class InstrumentSerializer(BaseSerializer):
 
 
 class InstrumentConfigurationSerializer(BaseSerializer):
+    lc_instrument_name = serializers.CharField(source="lc_instrument.nickname", read_only=True, allow_null=True)
+    ms_instrument_name = serializers.CharField(source="ms_instrument.nickname", read_only=True, allow_null=True)
+
     class Meta(BaseSerializer.Meta):
         model = InstrumentConfiguration
 
@@ -225,6 +230,24 @@ class InstrumentConfigurationSerializer(BaseSerializer):
         if active and not method_name.strip():
             raise serializers.ValidationError({"method_name": "Active LC-MS setups need a named acquisition method."})
         return attrs
+
+
+def _instrument_configuration_snapshot(configuration):
+    if configuration is None:
+        return None
+    return {
+        "id": configuration.id,
+        "name": configuration.name,
+        "facility_id": configuration.facility_id,
+        "lc_instrument_id": configuration.lc_instrument_id,
+        "lc_instrument_name": configuration.lc_instrument.nickname if configuration.lc_instrument_id else None,
+        "ms_instrument_id": configuration.ms_instrument_id,
+        "ms_instrument_name": configuration.ms_instrument.nickname if configuration.ms_instrument_id else None,
+        "method_name": configuration.method_name,
+        "column_description": configuration.column_description,
+        "gradient_description": configuration.gradient_description,
+        "ion_source": configuration.ion_source,
+    }
 
 
 class ProjectSerializer(BaseSerializer):
@@ -357,6 +380,7 @@ class WorklistImportRowSerializer(serializers.Serializer):
     expected_filename = serializers.CharField(max_length=255)
     file_role = serializers.CharField(max_length=32, default=RunFileRole.SAMPLE)
     qc_program = serializers.CharField(max_length=32, required=False, allow_blank=True)
+    qc_standard = serializers.PrimaryKeyRelatedField(queryset=QcStandard.objects.filter(active=True), required=False, allow_null=True)
     status = serializers.ChoiceField(choices=RunStatus.choices, required=False)
     well = serializers.CharField(max_length=32, required=False, allow_blank=True)
     plate = serializers.CharField(max_length=128, required=False, allow_blank=True)
@@ -390,7 +414,19 @@ class WorklistImportSerializer(serializers.Serializer):
             raise ValidationError("Expected filenames must be unique within the worklist.")
         for row in rows:
             row["file_role"] = _normalize_run_file_role(row.get("file_role"))
-            row["qc_program"] = _normalize_qc_program(row.get("qc_program"), row["file_role"])
+            standard = row.get("qc_standard")
+            legacy_code = {
+                RunFileRole.HYE: "hye",
+                RunFileRole.PRTC: "prtc",
+                RunFileRole.PQ500: "pq500",
+            }.get(row["file_role"]) or str(row.get("qc_program") or "").strip().lower()
+            if standard is None and legacy_code:
+                standard = QcStandard.objects.filter(code=legacy_code, active=True).order_by("-version").first()
+            row["qc_standard"] = standard
+            if standard and row["file_role"] == RunFileRole.SAMPLE:
+                row["file_role"] = RunFileRole.QC
+            legacy_program = standard.code if standard and standard.code in {"hye", "prtc", "pq500"} else ""
+            row["qc_program"] = _normalize_qc_program(row.get("qc_program") or legacy_program, row["file_role"])
         return rows
 
 
@@ -648,21 +684,15 @@ class AcquisitionAgentSerializer(BaseSerializer):
         instrument = attrs.get("ms_instrument", getattr(self.instance, "ms_instrument", None))
         active = attrs.get("active", getattr(self.instance, "active", True))
         if active and not instrument:
-            raise serializers.ValidationError({"ms_instrument": "Assign the watcher computer to its fixed MS instrument."})
+            raise serializers.ValidationError({"ms_instrument": "Assign the acquisition-agent computer to its fixed MS instrument."})
         if instrument and instrument.instrument_type not in ("ms", "lcms"):
-            raise serializers.ValidationError({"ms_instrument": "A watcher must be assigned to an MS or LC-MS instrument."})
+            raise serializers.ValidationError({"ms_instrument": "An acquisition agent must be assigned to an MS or LC-MS instrument."})
         if instrument and not instrument.active:
-            raise serializers.ValidationError({"ms_instrument": "A watcher must be assigned to an active MS instrument."})
+            raise serializers.ValidationError({"ms_instrument": "An acquisition agent must be assigned to an active MS instrument."})
         if instrument and self.instance:
             facility_ids = set(self.instance.routes.filter(status=AcquisitionRouteStatus.ACTIVE).values_list("project__lab__facility_id", flat=True))
             if facility_ids and facility_ids != {instrument.facility_id}:
-                raise serializers.ValidationError({"ms_instrument": "The assigned MS must belong to the facility used by this watcher's active routes."})
-            mismatched_worklist_exists = self.instance.routes.filter(
-                status=AcquisitionRouteStatus.ACTIVE,
-                worklist__configuration__isnull=False,
-            ).exclude(worklist__configuration__ms_instrument=instrument).exists()
-            if mismatched_worklist_exists:
-                raise serializers.ValidationError({"ms_instrument": "The assigned MS must match the LC-MS setup on every active routed worklist."})
+                raise serializers.ValidationError({"ms_instrument": "The assigned MS must belong to the facility used by this acquisition agent's active routes."})
         return attrs
 
     def update(self, instance, validated_data):
@@ -697,11 +727,6 @@ class AcquisitionRouteSerializer(BaseSerializer):
         project = attrs.get("project", getattr(self.instance, "project", None))
         worklist = attrs.get("worklist", getattr(self.instance, "worklist", None))
         experiment = attrs.get("experiment", getattr(self.instance, "experiment", None))
-        agent = attrs.get("agent", getattr(self.instance, "agent", None))
-        instrument = getattr(agent, "ms_instrument", None)
-        configuration = getattr(worklist, "configuration", None)
-        if instrument and worklist and (not configuration or configuration.ms_instrument_id != instrument.id):
-            raise serializers.ValidationError({"worklist": "This worklist's LC-MS setup does not match the MS assigned to the watcher."})
         if mode == AcquisitionRouteMode.WORKLIST and not worklist:
             raise serializers.ValidationError({"worklist": "A worklist route requires a worklist."})
         if mode == AcquisitionRouteMode.WORKLIST and project and worklist and worklist.experiment.project_id != project.id:
@@ -723,7 +748,7 @@ def _direct_upload_session_root(session: DirectUploadSession) -> Path:
 
 def _direct_upload_delivery_root(session: DirectUploadSession) -> Path:
     delivery_mode = str((session.metadata or {}).get("delivery_mode") or "direct").strip().lower()
-    if delivery_mode == "watcher":
+    if delivery_mode in {"acquisition_agent", "watcher"}:
         return Path(settings.INCOMING_RAW_ROOT).resolve()
     return Path(settings.RAW_FILE_STORAGE_ROOT).resolve()
 
@@ -973,7 +998,7 @@ class ProcessingJobArtifactSerializer(BaseSerializer):
 
 
 class QcOverviewSerializer(serializers.Serializer):
-    program = serializers.CharField()
+    program = serializers.CharField(allow_blank=True)
     configured = serializers.BooleanField()
     qc_injection_count = serializers.IntegerField()
     complete_pair_count = serializers.IntegerField()
@@ -985,7 +1010,7 @@ class QcOverviewSerializer(serializers.Serializer):
 
 
 class QcDetailsSerializer(serializers.Serializer):
-    program = serializers.CharField()
+    program = serializers.CharField(allow_blank=True)
     configured = serializers.BooleanField()
     thresholds = serializers.DictField()
     empty_message = serializers.CharField(allow_blank=True)
@@ -993,6 +1018,67 @@ class QcDetailsSerializer(serializers.Serializer):
     runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_summaries = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_series = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
+    standard = serializers.DictField(required=False)
+
+
+class QcStandardSerializer(BaseSerializer):
+    class Meta(BaseSerializer.Meta):
+        model = QcStandard
+        fields = "__all__"
+
+    def validate_analytes(self, value):
+        if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+            raise serializers.ValidationError("Analytes must be a list of objects.")
+        return value
+
+    def validate_acceptance_criteria(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Acceptance criteria must be an object.")
+        return value
+
+    def validate_processing_config(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Processing configuration must be an object.")
+        return value
+
+    def validate_worklist_policy(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Worklist policy must be an object.")
+        return value
+
+    def validate(self, attrs):
+        code = attrs.get("code", getattr(self.instance, "code", ""))
+        active = attrs.get("active", getattr(self.instance, "active", True))
+        if active and QcStandard.objects.filter(code=code, active=True).exclude(pk=getattr(self.instance, "pk", None)).exists():
+            raise serializers.ValidationError({"active": "Only one version of a standard code can be active at a time."})
+        if attrs.get("analysis_type", getattr(self.instance, "analysis_type", "generic")) == "hye_ratio":
+            criteria = attrs.get("acceptance_criteria", getattr(self.instance, "acceptance_criteria", {})) or {}
+            targets = criteria.get("targets") or criteria.get("organism_targets")
+            if not isinstance(targets, dict) or not targets:
+                raise serializers.ValidationError({"acceptance_criteria": "HYE ratio analysis needs targets keyed by organism with A and B fractions."})
+            totals = {"a": 0.0, "b": 0.0}
+            for organism, mixes in targets.items():
+                if not isinstance(mixes, dict):
+                    raise serializers.ValidationError({"acceptance_criteria": f"{organism} must define A and B target fractions."})
+                for mix in ("a", "b"):
+                    try:
+                        fraction = float(mixes[mix])
+                    except (KeyError, TypeError, ValueError):
+                        raise serializers.ValidationError({"acceptance_criteria": f"{organism} needs numeric {mix.upper()} target fractions."}) from None
+                    if not math.isfinite(fraction) or fraction < 0:
+                        raise serializers.ValidationError({"acceptance_criteria": "HYE target fractions must be finite and non-negative."})
+                    totals[mix] += fraction
+            if any(abs(total - 1.0) > 0.02 for total in totals.values()):
+                raise serializers.ValidationError({"acceptance_criteria": "HYE A and B target fractions must each sum to 1.0 (±0.02)."})
+        criteria = attrs.get("acceptance_criteria", getattr(self.instance, "acceptance_criteria", {})) or {}
+        try:
+            pass_tolerance = float(criteria.get("pass_relative_error", 0.20))
+            warning_tolerance = float(criteria.get("warning_relative_error", 0.50))
+        except (TypeError, ValueError):
+            raise serializers.ValidationError({"acceptance_criteria": "Relative error tolerances must be numbers."}) from None
+        if not math.isfinite(pass_tolerance) or not math.isfinite(warning_tolerance) or pass_tolerance < 0 or warning_tolerance < pass_tolerance:
+            raise serializers.ValidationError({"acceptance_criteria": "Warning tolerance must be finite and at least the non-negative pass tolerance."})
+        return attrs
 
 
 class ProteinSerializer(BaseSerializer):
@@ -1205,6 +1291,8 @@ def _normalize_qc_program(value: str | None, file_role: str = "") -> str:
         return QcProgram.HYE
     if file_role == RunFileRole.PRTC:
         return QcProgram.PRTC
+    if file_role == RunFileRole.PQ500:
+        return QcProgram.PQ500
     if normalized in {choice for choice, _label in QcProgram.choices}:
         return normalized
     return QcProgram.NONE
@@ -1218,7 +1306,12 @@ DEFAULT_HYE_TARGETS = {
 
 
 def hye_target_profile_snapshot(profile=None):
-    profile = profile or HyeTargetProfile.objects.filter(active=True).order_by("name", "-created_at").first()
+    if profile is None:
+        standard = QcStandard.objects.filter(analysis_type="hye_ratio", active=True).order_by("code", "-version").first()
+        standard_targets = (standard.acceptance_criteria or {}).get("targets") or (standard.acceptance_criteria or {}).get("organism_targets") if standard else None
+        if standard and standard_targets:
+            return {"id": standard.id, "name": standard.name, "version": standard.version, "targets": standard_targets}
+        profile = HyeTargetProfile.objects.filter(active=True).order_by("name", "-created_at").first()
     if profile:
         return {"id": profile.id, "name": profile.name, "version": profile.version, "targets": profile.targets}
     return {"id": None, "name": "HYE Standard", "version": "1.0", "targets": DEFAULT_HYE_TARGETS}
@@ -1227,7 +1320,7 @@ def hye_target_profile_snapshot(profile=None):
 def validate_hye_worklist_pairs(worklist):
     entries = list(
         worklist.entries.filter(is_active=True)
-        .filter(Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE))
+        .filter(Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE) | Q(qc_standard__analysis_type="hye_ratio"))
         .select_related("run__sample")
         .order_by("position")
     )
@@ -1258,6 +1351,7 @@ def _normalize_run_file_role(value: str | None) -> str:
         "true_blank": RunFileRole.TRUE_BLANK,
         "hye_qc": RunFileRole.HYE,
         "prtc_qc": RunFileRole.PRTC,
+        "pq500_qc": RunFileRole.PQ500,
     }
     normalized = aliases.get(normalized, normalized)
     if normalized in {choice for choice, _label in RunFileRole.choices}:
@@ -1813,7 +1907,7 @@ def _queue_spectra_conversion_job_for_raw_file(
         defaults={
             "status": ProcessingStatus.QUEUED,
             "metadata": {
-                "queued_by": "watcher_agent",
+                "queued_by": "acquisition_agent",
                 "purpose": "spectra_conversion",
             },
         },
@@ -1831,27 +1925,11 @@ def _queue_processing_job_for_raw_file(raw_file: RawFile) -> ProcessingJob | Non
         RunFileRole.QC,
         RunFileRole.HYE,
         RunFileRole.PRTC,
+        RunFileRole.PQ500,
         RunFileRole.LIBRARY,
     }
     if raw_file.file_role not in processable_roles:
         return None
-
-    prtc_pipeline = _prtc_skyline_pipeline_for_raw_file(raw_file)
-    if prtc_pipeline:
-        job, _created = ProcessingJob.objects.get_or_create(
-            run_id=raw_file.run_id,
-            raw_file=raw_file,
-            pipeline=prtc_pipeline,
-            defaults={
-                "status": ProcessingStatus.QUEUED,
-                "metadata": {
-                    "queued_by": "watcher_agent",
-                    "routing": "prtc_skyline",
-                    "required_engine": _required_engine_for_pipeline(prtc_pipeline),
-                },
-            },
-        )
-        return job
 
     entry = (
         WorklistEntry.objects.select_related("worklist")
@@ -1891,7 +1969,7 @@ def _queue_processing_job_for_raw_file(raw_file: RawFile) -> ProcessingJob | Non
                 "status": ProcessingStatus.FAILED,
                 "error_message": "DIANN pipeline settings validation failed.",
                 "metadata": {
-                    "queued_by": "watcher_agent",
+                    "queued_by": "acquisition_agent",
                     "worklist_entry_id": entry.id,
                     "worklist_position": entry.position,
                     "required_engine": _required_engine_for_pipeline(pipeline),
@@ -1904,7 +1982,7 @@ def _queue_processing_job_for_raw_file(raw_file: RawFile) -> ProcessingJob | Non
             job.error_message = "DIANN pipeline settings validation failed."
             job.metadata = {
                 **(job.metadata or {}),
-                "queued_by": "watcher_agent",
+                "queued_by": "acquisition_agent",
                 "worklist_entry_id": entry.id,
                 "worklist_position": entry.position,
                 "required_engine": _required_engine_for_pipeline(pipeline),
@@ -1920,13 +1998,36 @@ def _queue_processing_job_for_raw_file(raw_file: RawFile) -> ProcessingJob | Non
         defaults={
             "status": ProcessingStatus.QUEUED,
             "metadata": {
-                "queued_by": "watcher_agent",
+                "queued_by": "acquisition_agent",
                 "worklist_entry_id": entry.id,
                 "worklist_position": entry.position,
                 "required_engine": _required_engine_for_pipeline(pipeline),
             },
         },
     )
+    standard = entry.qc_standard
+    standard_adapter = standard.analysis_type if standard else entry.qc_program
+    if standard_adapter in {"skyline_prtc", "prtc"}:
+        downstream_pipeline = _prtc_skyline_pipeline_for_raw_file(raw_file)
+        if downstream_pipeline and downstream_pipeline.id != job.pipeline_id:
+            ProcessingJob.objects.get_or_create(
+                run_id=raw_file.run_id,
+                raw_file=raw_file,
+                pipeline=downstream_pipeline,
+                defaults={
+                    "status": ProcessingStatus.QUEUED,
+                    "metadata": {
+                        "queued_by": "acquisition_agent",
+                        "routing": "qc_standard_downstream",
+                        "qc_standard_id": standard.id if standard else None,
+                        "qc_standard_code": standard.code if standard else "prtc",
+                        "qc_standard_version": standard.version if standard else "",
+                        "qc_standard_adapter": "skyline_prtc",
+                        "required_engine": _required_engine_for_pipeline(downstream_pipeline),
+                        "depends_on_job_ids": [job.id],
+                    },
+                },
+            )
     return job
 
 
@@ -2004,8 +2105,13 @@ def _hye_health(score: float | None, pair_complete: bool, trend_deviation: float
 
 
 def _prtc_skyline_pipeline_for_raw_file(raw_file: RawFile) -> ProcessingPipeline | None:
-    qc_program = getattr(raw_file.run, "qc_program", "") if raw_file.run_id else ""
-    if raw_file.file_role != RunFileRole.PRTC and qc_program != QcProgram.PRTC:
+    run = raw_file.run if raw_file.run_id else None
+    standard = getattr(run, "qc_standard", None) if run else None
+    qc_program = getattr(run, "qc_program", "") if run else ""
+    if standard:
+        if standard.analysis_type != "skyline_prtc":
+            return None
+    elif raw_file.file_role != RunFileRole.PRTC and qc_program != QcProgram.PRTC:
         return None
     deployment_setting = _deployment_setting()
     pipeline = deployment_setting.prtc_skyline_pipeline if deployment_setting else None
@@ -2361,7 +2467,7 @@ class AgentApiView(APIView):
 
 
 class AgentHeartbeatView(AgentApiView):
-    agent_roles = ("watcher", "processor")
+    agent_roles = ("acquisition_agent", "processor")
 
     def post(self, request):
         name = (request.data.get("name") or settings.MSCONNECT_AGENT_NAME or "").strip()
@@ -2373,6 +2479,8 @@ class AgentHeartbeatView(AgentApiView):
         if authenticated_name and name != authenticated_name:
             raise PermissionDenied("The agent name must match the provisioned credential.")
         node_type = (request.data.get("node_type") or agent_role).strip()
+        if agent_role == "acquisition_agent" and node_type == "watcher":
+            node_type = "acquisition_agent"
         if agent_role == "processor":
             if not re.fullmatch(r"[A-Za-z0-9_. -]{1,64}", node_type):
                 raise ValidationError({"node_type": "Processor node_type must be a short engine identifier."})
@@ -2500,26 +2608,29 @@ class AgentDiannInventoryView(AgentApiView):
 
 
 class AgentProvisioningView(APIView):
-    """Admin-only creation and activation for machine-specific watcher/processor keys."""
+    """Admin-only creation and activation for machine-specific acquisition-agent/processor keys."""
 
     permission_classes = (permissions.IsAuthenticated,)
 
     def get(self, request):
         _require_agent_admin(request.user)
-        watchers = AcquisitionAgent.objects.order_by("name").values(
+        acquisition_agents = AcquisitionAgent.objects.order_by("name").values(
             "id", "name", "token_label", "provisioning_status", "active", "last_seen_at"
         )
         processors = ProcessingNode.objects.order_by("name").values(
             "id", "name", "node_type", "provisioning_status", "status", "last_heartbeat_at"
         )
-        return Response({"watchers": list(watchers), "processors": list(processors)})
+        acquisition_agents = list(acquisition_agents)
+        return Response({"acquisition_agents": acquisition_agents, "watchers": acquisition_agents, "processors": list(processors)})
 
     def post(self, request):
         _require_agent_admin(request.user)
         role = str(request.data.get("role") or "").strip().lower()
+        if role == "watcher":
+            role = "acquisition_agent"
         name = str(request.data.get("name") or "").strip()
-        if role not in {"watcher", "processor"}:
-            raise ValidationError({"role": "Choose watcher or processor."})
+        if role not in {"acquisition_agent", "processor"}:
+            raise ValidationError({"role": "Choose acquisition agent or processor."})
         if not re.fullmatch(r"[A-Za-z0-9_. -]{1,128}", name):
             raise ValidationError({"name": "Use 1–128 letters, numbers, spaces, dots, underscores, or hyphens."})
         if ProcessingNode.objects.filter(name=name).exists() or AcquisitionAgent.objects.filter(name=name).exists():
@@ -2536,10 +2647,10 @@ class AgentProvisioningView(APIView):
             api_url = api_url.rstrip("/")
             if not api_url.endswith("/api"):
                 api_url += "/api"
-        if role == "watcher":
+        if role == "acquisition_agent":
             instrument_id = request.data.get("ms_instrument")
             if not instrument_id:
-                raise ValidationError({"ms_instrument": "Select the MS instrument assigned to this watcher."})
+                raise ValidationError({"ms_instrument": "Select the MS instrument assigned to this acquisition agent."})
             instrument = get_object_or_404(Instrument, pk=instrument_id, active=True)
             if instrument.instrument_type not in ("ms", "lcms"):
                 raise ValidationError({"ms_instrument": "The selected instrument must be an MS or LC-MS instrument."})
@@ -2548,7 +2659,7 @@ class AgentProvisioningView(APIView):
             if label == "agent:":
                 raise ValidationError({"name": "Name must contain at least one letter or number."})
             if AcquisitionAgent.objects.filter(token_label=label).exists():
-                raise ValidationError({"name": "This name produces a duplicate watcher token label."})
+                raise ValidationError({"name": "This name produces a duplicate acquisition-agent token label."})
             agent = AcquisitionAgent.objects.create(
                 name=name,
                 token_label=label,
@@ -2637,9 +2748,11 @@ class AgentProvisioningReadyView(APIView):
     def post(self, request, role, agent_id):
         _require_agent_admin(request.user)
         if role == "watcher":
+            role = "acquisition_agent"
+        if role == "acquisition_agent":
             agent = get_object_or_404(AcquisitionAgent, pk=agent_id)
             if not agent.ms_instrument_id or agent.source_root_status != AcquisitionSourceRootStatus.APPROVED:
-                raise ValidationError({"watcher": "Assign its MS instrument and approve its source folder before activating."})
+                raise ValidationError({"acquisition_agent": "Assign its MS instrument and approve its source folder before activating."})
             agent.provisioning_status = "ready"
             agent.active = True
             agent.save(update_fields=["provisioning_status", "active", "updated_at"])
@@ -2649,7 +2762,7 @@ class AgentProvisioningReadyView(APIView):
             node.provisioning_status = "ready"
             node.save(update_fields=["provisioning_status", "updated_at"])
             return Response({"role": role, "id": node.id, "name": node.name, "provisioning_status": "ready"})
-        raise ValidationError({"role": "Choose watcher or processor."})
+        raise ValidationError({"role": "Choose acquisition agent or processor."})
 
 
 class AgentProvisioningDeleteView(APIView):
@@ -2658,11 +2771,13 @@ class AgentProvisioningDeleteView(APIView):
     def delete(self, request, role, agent_id):
         _require_agent_admin(request.user)
         if role == "watcher":
+            role = "acquisition_agent"
+        if role == "acquisition_agent":
             instance = get_object_or_404(AcquisitionAgent, pk=agent_id)
         elif role == "processor":
             instance = get_object_or_404(ProcessingNode, pk=agent_id)
         else:
-            raise ValidationError({"role": "Choose watcher or processor."})
+            raise ValidationError({"role": "Choose acquisition agent or processor."})
         instance.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -2883,7 +2998,7 @@ def _agent_setup_instructions(request, *, role, name, token, engine="", source_r
     base = request.build_absolute_uri("/").rstrip("/")
     api_url = api_url or f"{base}/api"
     repo = "https://github.com/RTKlab-BYU/MSConnect2.0.git"
-    if role == "watcher":
+    if role == "acquisition_agent":
         setup = f'''# Run from PowerShell on the MS acquisition computer.
 $ErrorActionPreference = "Stop"
 if (-not (Get-Command py -ErrorAction SilentlyContinue)) {{ winget install --id Python.Python.3.12 -e }}
@@ -2897,18 +3012,18 @@ $env:MSCONNECT_SPOOL_ROOT = "{spool_root}"
 $env:MSCONNECT_AGENT_STATE_DB = "C:\\MSConnect2\\data\\agent-state.sqlite3"
 New-Item -ItemType Directory -Force C:\\MSConnect2\\data | Out-Null
 New-Item -ItemType Directory -Force $env:MSCONNECT_SPOOL_ROOT | Out-Null
-Set-Content -Path C:\\MSConnect2\\watcher-read-probe.txt -Value "MSConnect watcher read probe passed" -Encoding utf8
-$probe = Get-Content C:\\MSConnect2\\watcher-read-probe.txt -Raw
-if ($probe -notmatch "MSConnect watcher read probe passed") {{ throw "Watcher cannot read its MSConnect2 folder." }}
+Set-Content -Path C:\\MSConnect2\\acquisition-agent-read-probe.txt -Value "MSConnect acquisition-agent read probe passed" -Encoding utf8
+$probe = Get-Content C:\\MSConnect2\\acquisition-agent-read-probe.txt -Raw
+if ($probe -notmatch "MSConnect acquisition-agent read probe passed") {{ throw "The acquisition agent cannot read its MSConnect2 folder." }}
 Write-Host "Local read probe passed: $($probe.Trim())"
 Write-Host "Setup is ready. Copy the one-time key from MSConnect and paste it at the hidden prompt."
-$secureKey = Read-Host "Paste the one-time Watcher key" -AsSecureString
+$secureKey = Read-Host "Paste the one-time acquisition-agent key" -AsSecureString
 $keyPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
 try {{ $env:MSCONNECT_AGENT_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($keyPointer) }}
 finally {{ [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($keyPointer) }}
-.\\.venv\\Scripts\\python.exe manage.py check_agent_runtime --role watcher --json
-if ($LASTEXITCODE -ne 0) {{ throw "Watcher connection check failed. Review the message above, fix the issue, and rerun this block." }}
-Write-Host "Connection check passed. Starting the Watcher; leave this PowerShell window open."
+.\\.venv\\Scripts\\python.exe manage.py check_agent_runtime --role acquisition_agent --json
+if ($LASTEXITCODE -ne 0) {{ throw "Acquisition-agent connection check failed. Review the message above, fix the issue, and rerun this block." }}
+Write-Host "Connection check passed. Starting the acquisition agent; leave this PowerShell window open."
 .\\.venv\\Scripts\\python.exe manage.py run_staged_upload_agent
 '''
         connect_check = ""
@@ -3017,13 +3132,18 @@ echo "Processor setup is complete. It will restart with Docker Desktop after sig
 
 
 class AgentPingView(AgentApiView):
-    agent_roles = ("watcher", "processor")
+    agent_roles = ("acquisition_agent", "processor")
 
     def get(self, request):
+        canonical_role = getattr(request.user, "agent_role", "")
+        # Keep the old wire value for already-installed acquisition agents;
+        # newer clients use canonical_agent_role when present.
+        legacy_role = "watcher" if canonical_role == "acquisition_agent" else canonical_role
         return Response(
             {
                 "status": "ok",
-                "agent_role": getattr(request.user, "agent_role", ""),
+                "agent_role": legacy_role,
+                "canonical_agent_role": canonical_role,
                 "token_label": getattr(request.user, "token_label", ""),
                 "server_time": timezone.now().isoformat(),
             },
@@ -3034,7 +3154,7 @@ class AgentPingView(AgentApiView):
 class AgentConfigView(AgentApiView):
     """Configuration consumed by acquisition PCs; never exposes another agent's routes."""
 
-    agent_roles = ("watcher",)
+    agent_roles = ("acquisition_agent",)
 
     def get(self, request):
         label = getattr(request.user, "token_label", "")
@@ -3104,7 +3224,7 @@ class AgentConfigView(AgentApiView):
 
 
 class AgentRawFileImportView(AgentApiView):
-    agent_roles = ("watcher",)
+    agent_roles = ("acquisition_agent",)
 
     def post(self, request):
         filename = PurePath(str(request.data.get("filename") or "")).name
@@ -3159,7 +3279,7 @@ class AgentRawFileImportView(AgentApiView):
             file_role = run.file_role
 
         metadata = _ensure_dict(request.data.get("metadata"), field_name="metadata")
-        metadata.setdefault("importer", "watcher_agent")
+        metadata.setdefault("importer", "acquisition_agent")
         metadata.setdefault("filename_metadata", parse_filename_metadata(Path(filename)))
 
         with transaction.atomic():
@@ -3178,7 +3298,7 @@ class AgentRawFileImportView(AgentApiView):
             )
             record_raw_file_import(
                 raw_file,
-                message="Raw file accepted from watcher upload.",
+                message="Raw file accepted from acquisition-agent upload.",
                 payload={
                     "source_path": source_path,
                     "storage_path": str(storage_candidate),
@@ -3209,7 +3329,7 @@ class AgentRawFileImportView(AgentApiView):
 
 
 class AgentIngestionFailureView(AgentApiView):
-    agent_roles = ("watcher",)
+    agent_roles = ("acquisition_agent",)
 
     def post(self, request):
         source_path = str(request.data.get("source_path") or "").strip()
@@ -4040,7 +4160,6 @@ class FileMatchExceptionViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class QcApiMixin:
-    qc_programs = {"hye", "prtc"}
     pass_relative_error = 0.20
     warning_relative_error = 0.50
 
@@ -4072,11 +4191,15 @@ class QcApiMixin:
 
         return queryset.order_by("experiment__project__code", "name")
 
-    def requested_program(self):
-        program = (self.request.query_params.get("program") or "hye").lower()
-        if program not in self.qc_programs:
-            raise ValidationError({"program": f"Unsupported QC program '{program}'."})
-        return program
+    def requested_standard(self):
+        raw = (self.request.query_params.get("standard") or self.request.query_params.get("program") or "").strip()
+        if not raw:
+            return None
+        queryset = QcStandard.objects.filter(active=True)
+        standard = queryset.filter(pk=raw).first() if raw.isdecimal() else queryset.filter(code=raw.lower()).order_by("-version").first()
+        if standard is None:
+            raise ValidationError({"standard": f"No active QC standard matches '{raw}'."})
+        return standard
 
     def qc_date_bounds(self):
         start = self.request.query_params.get("start") or self.request.query_params.get("date_from")
@@ -4119,33 +4242,159 @@ class QcApiMixin:
         return True
 
     def build_response(self):
-        program = self.requested_program()
-        if program == "prtc":
+        self.standard = self.requested_standard()
+        if self.standard is None:
+            return self.empty_payload()
+        criteria = self.standard.acceptance_criteria or {}
+        self.pass_relative_error = float(criteria.get("pass_relative_error", 0.20))
+        self.warning_relative_error = float(criteria.get("warning_relative_error", 0.50))
+        if self.standard.analysis_type == "hye_ratio":
+            return self.hye_payload()
+        if self.standard.analysis_type == "skyline_prtc":
             return self.prtc_payload()
-        return self.hye_payload()
+        return self.generic_standard_payload()
 
-    def prtc_payload(self):
+    def empty_payload(self):
+        message = "No QC standards are configured. Ask an administrator to add a standard."
+        return {
+            "overview": {
+                "program": "",
+                "configured": False,
+                "qc_injection_count": 0,
+                "complete_pair_count": 0,
+                "out_of_spec_pair_count": 0,
+                "missing_raw_file_count": 0,
+                "latest_completed_at": None,
+                "pair_status_counts": [],
+                "empty_message": message,
+            },
+            "details": {
+                "program": "",
+                "configured": False,
+                "thresholds": {},
+                "empty_message": message,
+                "pairs": [],
+                "runs": [],
+            },
+        }
+
+    def standard_entries(self):
         entries = []
         for worklist in self.scoped_worklists():
             entries.extend(
                 entry
                 for entry in worklist.entries.all()
-                if entry.file_role == RunFileRole.PRTC or entry.qc_program == QcProgram.PRTC
+                if entry.qc_standard_id == self.standard.id
+                or (self.standard.code == "hye" and (
+                    entry.file_role == RunFileRole.HYE
+                    or entry.qc_program == QcProgram.HYE
+                    or entry.run.sample.name in {"HYE-A", "HYE-B"}
+                ))
+                or (self.standard.code == "prtc" and (entry.file_role == RunFileRole.PRTC or entry.qc_program == QcProgram.PRTC))
+                or (self.standard.code == "pq500" and (entry.file_role == RunFileRole.PQ500 or entry.qc_program == QcProgram.PQ500))
             )
+        return entries
+
+    def is_standard_entry(self, entry):
+        if entry.qc_standard_id == self.standard.id:
+            return True
+        legacy = {
+            "hye": (RunFileRole.HYE, QcProgram.HYE),
+            "prtc": (RunFileRole.PRTC, QcProgram.PRTC),
+            "pq500": (RunFileRole.PQ500, QcProgram.PQ500),
+        }.get(self.standard.code)
+        if self.standard.code == "hye" and entry.run.sample.name in {"HYE-A", "HYE-B"}:
+            return True
+        return bool(legacy and (entry.file_role == legacy[0] or entry.qc_program == legacy[1]))
+
+    def generic_standard_payload(self):
+        entries = self.standard_entries()
+        raw_files = {}
+        raw_queryset = (
+            RawFile.objects.filter(run_id__in=[entry.run_id for entry in entries])
+            .select_related("run")
+            .order_by("run_id", "-imported_at", "filename")
+        )
+        for raw in raw_queryset:
+            raw_files.setdefault(raw.run_id, raw)
+        filtered_entries = []
+        for entry in entries:
+            raw_file = raw_files.get(entry.run_id)
+            machine = _machine_identity_for_run(entry.run)
+            completed_at = raw_file.imported_at if raw_file else None
+            if self.qc_matches_filters(
+                machine_key=machine["machine_key"],
+                project_id=entry.worklist.experiment.project_id,
+                run_ids=(entry.run_id,),
+                completed_at=completed_at,
+            ):
+                filtered_entries.append((entry, raw_file, machine, completed_at))
+
+        imported = [(entry, raw_file, machine, completed_at) for entry, raw_file, machine, completed_at in filtered_entries if raw_file]
+        latest = max((completed_at for _, _, _, completed_at in imported if completed_at), default=None)
+        configured = bool(entries)
+        empty_message = "" if configured else f"Tag {self.standard.name} in a worklist to begin tracking this standard."
+        runs = [
+            {
+                "run_id": entry.run_id,
+                "run_name": entry.run.run_name,
+                "filename": raw_file.filename if raw_file else entry.expected_filename,
+                "status": entry.run.status,
+                "imported_at": completed_at.isoformat() if completed_at else None,
+                "machine_key": machine["machine_key"],
+                "machine_label": machine["machine_label"],
+                "project_id": entry.worklist.experiment.project_id,
+                "project_code": entry.worklist.experiment.project.code,
+            }
+            for entry, raw_file, machine, completed_at in filtered_entries
+        ]
+        imported_count = sum(1 for _, raw_file, _, _ in filtered_entries if raw_file)
+        program = self.standard.code
+        return {
+            "overview": {
+                "program": program,
+                "configured": configured,
+                "qc_injection_count": len(filtered_entries),
+                "complete_pair_count": imported_count,
+                "out_of_spec_pair_count": 0,
+                "missing_raw_file_count": sum(1 for _, raw_file, _, _ in filtered_entries if raw_file is None),
+                "latest_completed_at": latest,
+                "pair_status_counts": [],
+                "empty_message": empty_message,
+            },
+            "details": {
+                "program": program,
+                "configured": configured,
+                "thresholds": {},
+                "empty_message": empty_message if not configured else f"{self.standard.name} injections are tracked. Configure a processing adapter to calculate peptide-level QC metrics.",
+                "pairs": [],
+                "runs": runs,
+                "standard": self.standard.snapshot(),
+            },
+        }
+
+    def prtc_payload(self):
+        entries = self.standard_entries()
         run_ids = [entry.run_id for entry in entries if entry.run_id]
-        jobs = list(
-            ProcessingJob.objects.filter(
-                run_id__in=run_ids,
-                status=ProcessingStatus.COMPLETE,
+        jobs_queryset = ProcessingJob.objects.filter(
+            run_id__in=run_ids,
+            status=ProcessingStatus.COMPLETE,
+        )
+        deployment_setting = _deployment_setting()
+        if deployment_setting and deployment_setting.prtc_skyline_pipeline_id:
+            jobs_queryset = jobs_queryset.filter(pipeline_id=deployment_setting.prtc_skyline_pipeline_id)
+        else:
+            jobs_queryset = jobs_queryset.filter(
+                Q(metadata__qc_standard_adapter="skyline_prtc")
+                | Q(pipeline__parameters__adapter="skyline")
             )
+        jobs = list(
+            jobs_queryset
             .select_related("run", "raw_file", "pipeline")
             .order_by("-finished_at", "-id")
         )
         configured = bool(entries)
-        empty_message = "" if configured else (
-            "PRTC spiked-in standards are scaffolded in the QC workspace "
-            "but no tagged PRTC dataset is available yet."
-        )
+        empty_message = "" if configured else f"Tag {self.standard.name} injections in a worklist to begin QC monitoring."
         runs = []
         status_counts = {}
         for job in jobs:
@@ -4186,7 +4435,7 @@ class QcApiMixin:
         missing_raw_count = max(0, len(entries) - len({job.run_id for job in jobs}))
         return {
             "overview": {
-                "program": "prtc",
+                "program": self.standard.code,
                 "configured": configured,
                 "qc_injection_count": len(entries),
                 "complete_pair_count": len(jobs),
@@ -4199,7 +4448,7 @@ class QcApiMixin:
                 "empty_message": empty_message,
             },
             "details": {
-                "program": "prtc",
+                "program": self.standard.code,
                 "configured": configured,
                 "thresholds": {
                     "pass_relative_error": self.pass_relative_error,
@@ -4208,16 +4457,13 @@ class QcApiMixin:
                 "empty_message": empty_message,
                 "pairs": [],
                 "runs": runs,
+                "standard": self.standard.snapshot(),
             },
         }
 
     def hye_payload(self):
         worklists = list(self.scoped_worklists())
-        qc_entries = []
-        for worklist in worklists:
-            for entry in worklist.entries.all():
-                if entry.file_role in {RunFileRole.QC, RunFileRole.HYE} or entry.qc_program == QcProgram.HYE:
-                    qc_entries.append(entry)
+        qc_entries = self.standard_entries()
 
         run_ids = [entry.run_id for entry in qc_entries]
         raw_files = RawFile.objects.filter(run_id__in=run_ids).select_related("run")
@@ -4257,6 +4503,9 @@ class QcApiMixin:
 
         for worklist in worklists:
             target_profile = (worklist.metadata or {}).get("hye_target_profile") or hye_target_profile_snapshot()
+            configured_targets = self.standard.acceptance_criteria.get("targets") or self.standard.acceptance_criteria.get("organism_targets")
+            if configured_targets:
+                target_profile = {"id": self.standard.id, "name": self.standard.name, "version": self.standard.version, "targets": configured_targets}
             profile_key = f"{target_profile.get('name', 'HYE Standard')}:{target_profile.get('version', '1.0')}"
             target_profiles[profile_key] = target_profile
             targets = target_profile.get("targets") or DEFAULT_HYE_TARGETS
@@ -4264,7 +4513,7 @@ class QcApiMixin:
             seen_labels = set()
             for entry in worklist.entries.all():
                 if (
-                    (entry.file_role in {RunFileRole.QC, RunFileRole.HYE} or entry.qc_program == QcProgram.HYE)
+                    self.is_standard_entry(entry)
                     and entry.hye_pair_label
                     and entry.hye_pair_label not in seen_labels
                 ):
@@ -4275,7 +4524,7 @@ class QcApiMixin:
             for entry in worklist.entries.all():
                 if not entry.hye_pair_label:
                     continue
-                if entry.file_role not in {RunFileRole.QC, RunFileRole.HYE} and entry.qc_program != QcProgram.HYE:
+                if not self.is_standard_entry(entry):
                     continue
                 label_entries = entries_by_label.setdefault(entry.hye_pair_label, {})
                 label_entries[entry.run.sample.name] = entry
@@ -4503,8 +4752,8 @@ class QcApiMixin:
         )
         return {
             "overview": {
-                "program": "hye",
-                "configured": True,
+                "program": self.standard.code,
+                "configured": bool(qc_entries),
                 "qc_injection_count": len(qc_entries),
                 "complete_pair_count": complete_pair_count,
                 "out_of_spec_pair_count": out_of_spec_pair_count,
@@ -4513,20 +4762,21 @@ class QcApiMixin:
                 "pair_status_counts": [
                     {"status": status, "count": count} for status, count in sorted(status_counts.items())
                 ],
-                "empty_message": "" if pairs else "Seed or acquire HYE A/B QC runs inside a project worklist.",
+                "empty_message": "" if pairs else f"Tag {self.standard.name} A/B QC runs in a worklist to begin ratio monitoring.",
             },
             "details": {
-                "program": "hye",
-                "configured": True,
+                "program": self.standard.code,
+                "configured": bool(qc_entries),
                 "thresholds": {
                     "pass_relative_error": self.pass_relative_error,
                     "warning_relative_error": self.warning_relative_error,
                 },
-                "empty_message": "" if pairs else "Seed or acquire HYE A/B QC runs inside a project worklist.",
+                "empty_message": "" if pairs else f"Tag {self.standard.name} A/B QC runs in a worklist to begin ratio monitoring.",
                 "pairs": pairs,
                 "target_profiles": list(target_profiles.values()),
                 "machine_summaries": machine_summaries,
                 "machine_series": machine_series,
+                "standard": self.standard.snapshot(),
             },
         }
 
@@ -4583,8 +4833,8 @@ class SystemHealthView(APIView):
         jobs = ProcessingJob.objects.all()
         raw_files = RawFile.objects.all()
         node_groups = self._node_groups(nodes, now)
-        watcher_group = self._aggregate_groups(node_groups, include_types={"watcher"})
-        processor_group = self._aggregate_groups(node_groups, exclude_types={"watcher"})
+        acquisition_agent_group = self._aggregate_groups(node_groups, include_types={"acquisition_agent"})
+        processor_group = self._aggregate_groups(node_groups, exclude_types={"acquisition_agent"})
         serialized_node_groups = [self._serialize_group(group) for group in node_groups]
         connected_total = sum(group["connected"] for group in node_groups)
         stale_total = sum(group["stale"] for group in node_groups)
@@ -4612,8 +4862,8 @@ class SystemHealthView(APIView):
                 }
             )
         if offline_total:
-            watcher_offline = any(
-                n.node_type.lower() == "watcher" and _processing_node_health(n, now)[0] == "red"
+            acquisition_agent_offline = any(
+                n.node_type.lower() == "acquisition_agent" and _processing_node_health(n, now)[0] == "red"
                 for n in nodes
             )
             alerts.append(
@@ -4622,7 +4872,7 @@ class SystemHealthView(APIView):
                     "code": "offline-nodes",
                     "title": "Downed nodes detected",
                     "detail": f"{offline_total} node(s) are marked offline.",
-                    "route": "/processing/admin?type=watcher" if watcher_offline else "/processing/admin?type=processor",
+                    "route": "/processing/admin?type=acquisition_agent" if acquisition_agent_offline else "/processing/admin?type=processor",
                     "guidance": (
                         "Check the node process and its last error/logs, API reachability, token, and storage mounts. "
                         "Restart it, then wait for a fresh heartbeat. If it is intentionally retired, deactivate/remove the node record."
@@ -4630,12 +4880,12 @@ class SystemHealthView(APIView):
                 }
             )
         if stale_total:
-            watcher_stale = any(
-                n.node_type.lower() == "watcher" and _processing_node_health(n, now)[0] == "yellow"
+            acquisition_agent_stale = any(
+                n.node_type.lower() == "acquisition_agent" and _processing_node_health(n, now)[0] == "yellow"
                 for n in nodes
             )
             processor_stale = any(
-                n.node_type.lower() != "watcher" and _processing_node_health(n, now)[0] == "yellow"
+                n.node_type.lower() != "acquisition_agent" and _processing_node_health(n, now)[0] == "yellow"
                 for n in nodes
             )
             alerts.append(
@@ -4644,32 +4894,32 @@ class SystemHealthView(APIView):
                     "code": "stale-nodes",
                     "title": "Stale node heartbeats",
                     "detail": f"{stale_total} node(s) have a delayed heartbeat (older than {self.stale_seconds}s, but not yet red).",
-                    "route": "/processing/admin?type=watcher" if watcher_stale and not processor_stale else "/processing/admin?type=processor",
+                    "route": "/processing/admin?type=acquisition_agent" if acquisition_agent_stale and not processor_stale else "/processing/admin?type=processor",
                     "guidance": "Yellow clears automatically when the agent posts a heartbeat within 75 seconds. Check its API/network connection, agent process, and system clock; then refresh.",
                 }
             )
-        if watcher_group["total"] and watcher_group["connected"] == 0:
+        if acquisition_agent_group["total"] and acquisition_agent_group["connected"] == 0:
             alerts.append(
                 {
-                    "severity": "critical" if watcher_group["offline"] else "warning",
-                    "code": "watcher-disconnected",
-                    "title": "Watcher disconnected",
-                    "detail": "No watcher nodes are reporting a current heartbeat.",
-                    "route": "/processing/admin?type=watcher",
-                    "guidance": "Open Watcher administration and confirm the watcher is running, authenticated, and reaching the API. A fresh heartbeat clears this warning.",
+                    "severity": "critical" if acquisition_agent_group["offline"] else "warning",
+                    "code": "acquisition-agent-disconnected",
+                    "title": "Acquisition agent disconnected",
+                    "detail": "No acquisition agents are reporting a current heartbeat.",
+                    "route": "/processing/admin?type=acquisition_agent",
+                    "guidance": "Open acquisition-agent administration and confirm the agent is running, authenticated, and reaching the API. A fresh heartbeat clears this warning.",
                 }
             )
-        if nodes and not watcher_group["total"]:
+        if nodes and not acquisition_agent_group["total"]:
             alerts.append(
                 {
                     "severity": "warning",
-                    "code": "watcher-missing",
-                    "title": "No watcher nodes registered",
-                    "detail": "No watcher containers or agents have reported yet.",
-                    "route": "/processing/admin?type=watcher",
+                    "code": "acquisition-agent-missing",
+                    "title": "No acquisition agents registered",
+                    "detail": "No acquisition-agent containers or agents have reported yet.",
+                    "route": "/processing/admin?type=acquisition_agent",
                     "guidance": (
-                        "Register/start the watcher if this instance should monitor acquisitions. "
-                        "If watcher deployment is not part of this instance, this informational warning can be ignored."
+                        "Register/start an acquisition agent if this instance should monitor acquisitions. "
+                        "If acquisition-agent deployment is not part of this instance, this informational warning can be ignored."
                     ),
                 }
             )
@@ -4713,7 +4963,7 @@ class SystemHealthView(APIView):
                     "code": "unmatched-raw-files",
                     "title": "Unmatched raw files",
                     "detail": f"{unmatched_raw_files} raw file(s) have not been matched to a run.",
-                    "route": "/watcher",
+                    "route": "/acquisition-agent",
                     "guidance": "Match the RAW file to its expected project/run or explicitly resolve/ignore the unmatched-file exception.",
                 }
             )
@@ -4723,7 +4973,7 @@ class SystemHealthView(APIView):
                     "severity": "warning",
                     "code": "no-nodes",
                     "title": "No connected nodes",
-                    "detail": "No watcher or processor nodes have reported yet.",
+                    "detail": "No acquisition agent or processor nodes have reported yet.",
                     "route": "/processing/admin?type=processor",
                     "guidance": "Register the processor nodes expected on this instance, or treat this as informational if processing is intentionally external.",
                 }
@@ -4745,7 +4995,7 @@ class SystemHealthView(APIView):
                     "connected": connected_total,
                     "stale": stale_total,
                     "offline": offline_total,
-                    "watcher": self._serialize_group(watcher_group),
+                    "acquisition_agent": self._serialize_group(acquisition_agent_group),
                     "processor": self._serialize_group(processor_group),
                     "by_type": serialized_node_groups,
                 },
@@ -4805,7 +5055,7 @@ class SystemHealthView(APIView):
             selected.append(group)
         if not selected:
             return {
-                "node_type": "processor" if exclude_types else "watcher",
+                "node_type": "processor" if exclude_types else "acquisition_agent",
                 "total": 0,
                 "connected": 0,
                 "stale": 0,
@@ -4813,7 +5063,7 @@ class SystemHealthView(APIView):
                 "latest_heartbeat_at": None,
             }
         return {
-            "node_type": "watcher" if include_types else "processor",
+            "node_type": "acquisition_agent" if include_types else "processor",
             "total": sum(group["total"] for group in selected),
             "connected": sum(group["connected"] for group in selected),
             "stale": sum(group["stale"] for group in selected),
@@ -5154,6 +5404,7 @@ class AdminUserAccessView(APIView):
             "labs": [{"id": lab.id, "name": lab.name, "facility_name": lab.facility.name} for lab in labs],
         })
 
+
     def post(self, request):
         if not is_admin(request.user):
             raise PermissionDenied("Only admins can create user invitations.")
@@ -5215,6 +5466,128 @@ class AdminUserAccessView(APIView):
         user.refresh_from_db()
         return Response({"user": _admin_user_access_payload(user)})
 
+
+class AdminStorageView(APIView):
+    """Storage inventory for administrators; paths are the server's mounted view."""
+
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request):
+        if not is_admin(request.user):
+            raise PermissionDenied("Only admins can manage server storage.")
+
+        roots = [
+            ("incoming", "intake", [Path(settings.INCOMING_RAW_ROOT)]),
+            ("raw", "active", [Path(settings.RAW_FILE_STORAGE_ROOT)]),
+            ("results", "results", [Path(settings.RESULTS_ROOT)]),
+            ("media", "application", [Path(settings.MEDIA_ROOT)]),
+            ("archive", "archive", configured_roots(settings.MSCONNECT_ARCHIVE_ROOTS)),
+            ("backup", "backup", configured_roots(settings.MSCONNECT_BACKUP_ROOTS)),
+        ]
+        storage = []
+        for role, tier, paths in roots:
+            for index, path in enumerate(paths, start=1):
+                report = capacity_report(path)
+                status_label = "missing" if not report.exists else (
+                    "blocked" if report.used_percent >= settings.MSCONNECT_STORAGE_BLOCK_PERCENT else
+                    "warning" if report.used_percent >= settings.MSCONNECT_STORAGE_WARN_PERCENT else "ready"
+                )
+                storage.append({
+                    "id": f"{role}-{index}",
+                    "role": role,
+                    "label": f"{role} {index}" if len(paths) > 1 or role in {"archive", "backup"} else role,
+                    "tier": tier,
+                    "path": str(report.root),
+                    "exists": report.exists,
+                    "total_bytes": report.total_bytes,
+                    "used_bytes": report.used_bytes,
+                    "free_bytes": report.free_bytes,
+                    "used_percent": report.used_percent,
+                    "status": status_label,
+                })
+
+        raw_summary = RawFile.objects.aggregate(count=Count("id"), size_bytes=Sum("size_bytes"))
+        archives = RawFileArchive.objects.select_related(
+            "raw_file", "raw_file__run__sample__experiment__project"
+        ).prefetch_related("copies").order_by("-updated_at")
+        project_id = request.query_params.get("project")
+        if project_id:
+            archives = archives.filter(raw_file__run__sample__experiment__project_id=project_id)
+        archive_counts = dict(archives.values_list("status").annotate(count=Count("id")))
+        verified_copies = RawFileArchiveCopy.objects.filter(archive__in=archives, status="verified").count()
+        archive_rows = []
+        for archive in archives[:100]:
+            run = archive.raw_file.run if archive.raw_file.run_id else None
+            project = run.sample.experiment.project if run and run.sample.experiment_id else None
+            archive_rows.append({
+                "id": archive.id,
+                "raw_file_id": archive.raw_file_id,
+                "filename": archive.raw_file.filename,
+                "raw_size_bytes": archive.raw_file.size_bytes,
+                "project_id": project.id if project else None,
+                "project_code": project.code if project else "Unassigned",
+                "status": archive.status,
+                "archive_path": archive.archive_path,
+                "archive_size_bytes": archive.size_bytes,
+                "checksum_sha256": archive.checksum_sha256,
+                "archived_at": archive.archived_at,
+                "restored_at": archive.restored_at,
+                "error_message": archive.error_message,
+                "copies": [
+                    {
+                        "id": copy.id,
+                        "role": copy.copy_role,
+                        "path": copy.path,
+                        "status": copy.status,
+                        "size_bytes": copy.size_bytes,
+                        "verified_at": copy.verified_at,
+                        "error_message": copy.error_message,
+                    }
+                    for copy in archive.copies.all()
+                ],
+            })
+
+        now = timezone.now()
+        remote_nodes = []
+        for node in ProcessingNode.objects.order_by("name"):
+            age = (now - node.last_heartbeat_at).total_seconds() if node.last_heartbeat_at else None
+            remote_nodes.append({
+                "name": node.name,
+                "kind": node.node_type,
+                "status": node.status,
+                "connected": node.status not in {ProcessingNodeStatus.ERROR, ProcessingNodeStatus.OFFLINE}
+                and age is not None and age <= 180,
+                "last_seen_at": node.last_heartbeat_at,
+            })
+        for agent in AcquisitionAgent.objects.order_by("name"):
+            age = (now - agent.last_seen_at).total_seconds() if agent.last_seen_at else None
+            remote_nodes.append({
+                "name": agent.name,
+                "kind": "acquisition_agent",
+                "status": "idle" if agent.active else "offline",
+                "connected": agent.active and age is not None and age <= 180,
+                "last_seen_at": agent.last_seen_at,
+            })
+
+        return Response({
+            "storage": storage,
+            "files": {
+                "count": raw_summary["count"] or 0,
+                "raw_size_bytes": raw_summary["size_bytes"] or 0,
+                "unmatched": RawFile.objects.filter(run__isnull=True).count(),
+            },
+            "archives": {
+                "counts_by_status": archive_counts,
+                "verified_copy_count": verified_copies,
+                "results": archive_rows,
+                "truncated": archives.count() > len(archive_rows),
+            },
+            "remote_nodes": remote_nodes,
+            "limits": {
+                "warning_percent": settings.MSCONNECT_STORAGE_WARN_PERCENT,
+                "block_percent": settings.MSCONNECT_STORAGE_BLOCK_PERCENT,
+            },
+        })
 
 class AdminUserVerificationView(APIView):
     permission_classes = (permissions.IsAuthenticated,)
@@ -5513,7 +5886,7 @@ class InstrumentViewSet(AuthenticatedModelViewSet):
 class InstrumentConfigurationViewSet(AuthenticatedModelViewSet):
     queryset = InstrumentConfiguration.objects.select_related("facility", "lc_instrument", "ms_instrument")
     serializer_class = InstrumentConfigurationSerializer
-    write_requires_facility_manager = True
+    write_requires_admin = True
     scope_lab_lookup = "facility__labs__id"
     write_scope_facility_path = "facility"
     search_fields = ("name", "method_name", "column_description", "ion_source", "facility__name")
@@ -5711,20 +6084,8 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         }
         worklist.save(update_fields=["metadata", "updated_at"])
         generator_metadata = worklist.metadata.get("generator_metadata") or {}
-        configuration_snapshot = None
-        if worklist.configuration_id:
-            configuration = worklist.configuration
-            configuration_snapshot = {
-                "id": configuration.id,
-                "name": configuration.name,
-                "facility_id": configuration.facility_id,
-                "lc_instrument_id": configuration.lc_instrument_id,
-                "ms_instrument_id": configuration.ms_instrument_id,
-                "method_name": configuration.method_name,
-                "column_description": configuration.column_description,
-                "gradient_description": configuration.gradient_description,
-                "ion_source": configuration.ion_source,
-            }
+        configuration_snapshot = _instrument_configuration_snapshot(worklist.configuration)
+        if configuration_snapshot:
             worklist.metadata = {**(worklist.metadata or {}), "instrument_configuration_snapshot": configuration_snapshot}
             worklist.save(update_fields=["metadata", "updated_at"])
         generator_record = {
@@ -6016,10 +6377,16 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             raise ValidationError({"settings": "This experiment does not have a project processing pipeline yet."})
 
         incoming = request.data.get("settings", request.data.get("experimental_tags", {}))
+        sample_type = str(request.data.get("sample_type") or "real_sample").strip().lower()
+        allowed_sample_types = {"real_sample", "qc_hye", "blank", "library"}
+        if sample_type not in allowed_sample_types:
+            raise ValidationError({"sample_type": "Choose real_sample, qc_hye, blank, or library."})
         if not isinstance(incoming, dict):
             raise ValidationError({"settings": "Settings must be a JSON object."})
         project_parameters = (worklist.metadata or {}).get("processing_plan") or pipeline.parameters or {}
-        current = normalize_diann_settings(project_parameters)
+        sample_presets = dict(project_parameters.get("diann_sample_type_presets") or {})
+        current_parameters = {key: value for key, value in project_parameters.items() if key != "diann_sample_type_presets"}
+        current = normalize_diann_settings(current_parameters)
         proposed = normalize_diann_settings(incoming)
         merged = {
             **{key: value for key, value in current.items() if key != "tags"},
@@ -6036,8 +6403,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         validation_errors = validate_diann_pipeline_settings(merged, allow_performance_tags=True)
         if validation_errors:
             raise ValidationError({"settings": validation_errors})
+        sample_presets[sample_type] = merged
         pipeline.parameters = {
             **project_parameters,
+            "diann_sample_type_presets": sample_presets,
             **{key: value for key, value in merged.items() if key not in {"tags", "settings", "options"}},
             "settings": merged,
             "tags": merged["tags"],
@@ -6070,6 +6439,9 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         pipeline_id = _int_or_none(request.data.get("pipeline_id"))
         organisms = request.data.get("organisms")
         diann_settings = request.data.get("diann_settings") or {}
+        sample_type = str(request.data.get("sample_type") or "real_sample").strip().lower()
+        if sample_type not in {"real_sample", "qc_hye", "blank", "library"}:
+            raise ValidationError({"sample_type": "Choose real_sample, qc_hye, blank, or library."})
         speclib_mode = str(request.data.get("speclib_mode") or "reuse").strip().lower()
         speclib_path = str(request.data.get("speclib_path") or "").strip()
         if speclib_mode not in {"reuse", "rebuild", "custom"}:
@@ -6080,6 +6452,13 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             raise ValidationError({"diann_settings": "DIA-NN overrides must be a JSON object."})
         if organisms:
             organisms = _normalize_organisms(organisms)
+        if experiment and not diann_settings:
+            worklist = AcquisitionWorklist.objects.filter(experiment=experiment).order_by("-updated_at", "-created_at").first()
+            pipeline_id_for_experiment = (worklist.metadata or {}).get("processing_pipeline_id") if worklist else None
+            pipeline_for_experiment = ProcessingPipeline.objects.filter(pk=pipeline_id_for_experiment).first() if pipeline_id_for_experiment else None
+            project_presets = ((pipeline_for_experiment.parameters or {}).get("diann_sample_type_presets") or {}) if pipeline_for_experiment else {}
+            global_presets = (((_deployment_setting().metadata or {}).get("diann") or {}).get("sample_type_presets") or {})
+            diann_settings = project_presets.get(sample_type) or global_presets.get(sample_type) or {}
         try:
             batches = queue_project_analysis_batches(
                 project=project,
@@ -6089,6 +6468,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 executor=executor,
                 organisms=organisms,
                 diann_settings=diann_settings,
+                sample_type=sample_type,
                 speclib_mode=speclib_mode,
                 speclib_path=speclib_path,
             )
@@ -6152,8 +6532,9 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                         "setup_source": "worklist_import",
                         "processing_pipeline_id": pipeline.id,
                         "processing_plan": pipeline.parameters,
-                        "watcher_matching": "expected_filename",
+                        "acquisition_agent_matching": "expected_filename",
                         "hye_target_profile": hye_target_profile_snapshot(data.get("hye_target_profile")),
+                        "instrument_configuration_snapshot": _instrument_configuration_snapshot(configuration),
                     },
                 },
             )
@@ -6170,8 +6551,9 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 "setup_source": "worklist_import",
                 "processing_pipeline_id": pipeline.id,
                 "processing_plan": pipeline.parameters,
-                "watcher_matching": "expected_filename",
+                "acquisition_agent_matching": "expected_filename",
                 "hye_target_profile": (worklist.metadata or {}).get("hye_target_profile") or hye_target_profile_snapshot(data.get("hye_target_profile")),
+                "instrument_configuration_snapshot": _instrument_configuration_snapshot(configuration or worklist.configuration),
                 "source_files": {
                     "ms": data.get("ms_filename", ""),
                     "lc": data.get("lc_filename", ""),
@@ -6196,11 +6578,13 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 metadata = {
                     **(row.get("metadata") or {}),
                     "setup_source": "worklist_import",
+                    "instrument_configuration_snapshot": _instrument_configuration_snapshot(configuration),
                     "condition": row.get("condition", ""),
                     "qc_program": row.get("qc_program", ""),
                     "file_role": row["file_role"],
                     "hye_pair_label": row.get("hye_pair_label", ""),
                     "synthetic_peptides_present": row.get("qc_program") == QcProgram.PRTC,
+                    "qc_standard_snapshot": row["qc_standard"].snapshot() if row.get("qc_standard") else {},
                     "plate_id": row.get("plate", ""),
                     **_well_coordinates(row.get("well", "")),
                 }
@@ -6227,6 +6611,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     run.status = row.get("status", run.status)
                     run.file_role = row["file_role"]
                     run.qc_program = row.get("qc_program", "")
+                    run.qc_standard = row.get("qc_standard")
                     run.expected_filename = row["expected_filename"]
                     run.worklist_position = row["position"]
                     run.hye_pair_label = row.get("hye_pair_label", "")
@@ -6239,6 +6624,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                             "status",
                             "file_role",
                             "qc_program",
+                            "qc_standard",
                             "expected_filename",
                             "worklist_position",
                             "hye_pair_label",
@@ -6248,6 +6634,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     )
                     entry.file_role = row["file_role"]
                     entry.qc_program = row.get("qc_program", "")
+                    entry.qc_standard = row.get("qc_standard")
                     entry.expected_filename = row["expected_filename"]
                     entry.hye_pair_label = row.get("hye_pair_label", "")
                     entry.notes = row.get("notes", "")
@@ -6257,7 +6644,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                         **metadata,
                         "sample_name": sample.name,
                         "sample_external_id": sample.external_id,
-                        "watcher_match_key": row["expected_filename"],
+                        "acquisition_agent_match_key": row["expected_filename"],
                     }
                     entry.save()
                 else:
@@ -6268,6 +6655,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                         status=row.get("status", RunStatus.PLANNED),
                         file_role=row["file_role"],
                         qc_program=row.get("qc_program", ""),
+                        qc_standard=row.get("qc_standard"),
                         expected_filename=row["expected_filename"],
                         worklist_position=row["position"],
                         hye_pair_label=row.get("hye_pair_label", ""),
@@ -6279,6 +6667,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                         position=row["position"],
                         file_role=row["file_role"],
                         qc_program=row.get("qc_program", ""),
+                        qc_standard=row.get("qc_standard"),
                         expected_filename=row["expected_filename"],
                         hye_pair_label=row.get("hye_pair_label", ""),
                         is_active=True,
@@ -6288,7 +6677,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                             **metadata,
                             "sample_name": sample.name,
                             "sample_external_id": sample.external_id,
-                            "watcher_match_key": row["expected_filename"],
+                            "acquisition_agent_match_key": row["expected_filename"],
                         },
                     )
                 samples.append(sample)
@@ -6297,7 +6686,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
 
             # A revised import is authoritative for this worklist. Retire
             # omitted rows instead of leaving stale expected filenames active
-            # in the watcher and completion calculation.
+            # in the acquisition agent and completion calculation.
             for position, entry in existing_by_position.items():
                 if position not in incoming_positions and entry.is_active:
                     entry.is_active = False
@@ -6441,15 +6830,16 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 configuration=configuration,
                 status=WorklistStatus.READY,
                 generated_by=request.user,
-                notes="Generated before acquisition so watcher agents can match expected raw filenames.",
+                notes="Generated before acquisition so acquisition agents can match expected raw filenames.",
                 metadata={
                     "setup_source": "pre_acquisition_setup",
                     "processing_pipeline_id": pipeline.id,
                     "processing_plan": pipeline.parameters,
                     "hye_interval": data["hye_interval"],
                     "hye_target_profile": hye_target_profile_snapshot(data.get("hye_target_profile")),
+                    "instrument_configuration_snapshot": _instrument_configuration_snapshot(configuration),
                     "plate_type": data["plate_type"],
-                    "watcher_matching": "expected_filename",
+                    "acquisition_agent_matching": "expected_filename",
                     "export_targets": ["thermo_ms_sequence", "lc_injection_sequence"],
                     "reference_assets": pipeline.parameters.get("reference_assets", {}),
                 },
@@ -6759,6 +7149,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             "organisms": selected_organisms,
             "speclib_mode": speclib_mode,
             "reference_assets": parameters.get("reference_assets", {}),
+            "sample_type_presets": {
+                **((( _deployment_setting().metadata or {}).get("diann") or {}).get("sample_type_presets") or {}),
+                **(parameters.get("diann_sample_type_presets") or {}),
+            },
             "settings": normalized,
             "performance_tags": tags.get("performance") or {},
             "experimental_tags": tags.get("experimental") or {},
@@ -6768,6 +7162,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         }
 
     def _build_pre_acquisition_entries(self, *, request, project, experiment, worklist, configuration, data):
+        configuration_snapshot = _instrument_configuration_snapshot(configuration)
         if data["sample_rows"]:
             sample_defs = data["sample_rows"]
         else:
@@ -6855,6 +7250,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 hye_pair_label=hye_pair_label,
                 metadata={
                     "setup_source": "pre_acquisition_setup",
+                    "instrument_configuration_snapshot": configuration_snapshot,
                     "expected_filename": expected_filename,
                     "qc_program": normalized_qc_program,
                     "synthetic_peptides_present": normalized_qc_program == QcProgram.PRTC,
@@ -6873,13 +7269,14 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 block_label=f"Block {math.ceil(position / 24)}",
                 metadata={
                     "setup_source": "pre_acquisition_setup",
+                    "instrument_configuration_snapshot": configuration_snapshot,
                     "qc_program": normalized_qc_program,
                     "synthetic_peptides_present": normalized_qc_program == QcProgram.PRTC,
                     "sample_name": sample.name,
                     "sample_external_id": sample.external_id,
                     "condition": sample.metadata.get("condition", ""),
                     "qc_material": sample.metadata.get("qc_material", ""),
-                    "watcher_match_key": expected_filename,
+                    "acquisition_agent_match_key": expected_filename,
                     "plate_type": data["plate_type"],
                     "plate_id": sample.metadata.get("plate_id", "Plate 1"),
                     **well_metadata,
@@ -7408,11 +7805,11 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
     scope_project_lookup = "project"
     write_scope_project_path = "project"
     write_scope_lab_path = "project.lab"
-    allow_watcher_agent = True
+    allow_acquisition_agent = True
     search_fields = ("filename", "storage_key", "checksum_sha256", "project__code", "run__run_name")
 
     def get_queryset(self):
-        if getattr(self.request.user, "agent_role", None) == "watcher":
+        if getattr(self.request.user, "agent_role", None) == "acquisition_agent":
             return self.queryset.filter(metadata__uploader_agent=getattr(self.request.user, "token_label", ""))
         return super().get_queryset()
     ordering_fields = ("filename", "status", "size_bytes", "created_at", "updated_at")
@@ -7422,9 +7819,9 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
         if not project_id:
             raise ValidationError({"project": "Project is required for a direct upload session."})
 
-        if getattr(request.user, "agent_role", None) == "watcher":
+        if getattr(request.user, "agent_role", None) == "acquisition_agent":
             if str(request.data.get("delivery_mode") or "direct").strip().lower() != "direct":
-                raise ValidationError({"delivery_mode": "Watcher direct-upload agents may only use direct delivery."})
+                raise ValidationError({"delivery_mode": "Acquisition-agent direct-upload agents may only use direct delivery."})
 
         try:
             project = Project.objects.get(pk=project_id)
@@ -7443,18 +7840,18 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
             str(request.data.get("expected_filename") or request.data.get("intended_filename") or "")
         ).name
         incoming_metadata = _ensure_dict(request.data.get("metadata"), field_name="metadata")
-        watcher_label = getattr(request.user, "token_label", "") if getattr(request.user, "agent_role", None) == "watcher" else ""
-        if watcher_label:
+        acquisition_agent_label = getattr(request.user, "token_label", "") if getattr(request.user, "agent_role", None) == "acquisition_agent" else ""
+        if acquisition_agent_label:
             allowed = {str(ext).lower() for ext in _allowed_acquisition_extensions()}
             extension = Path(filename).suffix.lower()
             if extension not in allowed:
                 raise ValidationError({"filename": "This acquisition extension is not enabled by the site administrator."})
         run_id = request.data.get("run") or None
         staged_route = None
-        if watcher_label and incoming_metadata.get("importer") == "staged_upload_agent":
-            agent = AcquisitionAgent.objects.filter(token_label=watcher_label, active=True).first()
+        if acquisition_agent_label and incoming_metadata.get("importer") == "staged_upload_agent":
+            agent = AcquisitionAgent.objects.filter(token_label=acquisition_agent_label, active=True).first()
             if not agent:
-                raise PermissionDenied("This watcher token is not assigned to an active acquisition agent.")
+                raise PermissionDenied("This acquisition-agent token is not assigned to an active acquisition agent.")
             staged_route = AcquisitionRoute.objects.filter(
                 pk=incoming_metadata.get("route_id"),
                 agent=agent,
@@ -7462,7 +7859,7 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
                 status=AcquisitionRouteStatus.ACTIVE,
             ).select_related("worklist", "experiment", "processing_pipeline").first()
             if not staged_route:
-                raise PermissionDenied("This watcher is not assigned to the requested active acquisition route.")
+                raise PermissionDenied("This acquisition agent is not assigned to the requested active acquisition route.")
             if staged_route.mode == AcquisitionRouteMode.WORKLIST:
                 if not staged_route.worklist_id:
                     raise ValidationError({"route": "The active worklist route has no worklist."})
@@ -7504,8 +7901,10 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
             raise ValidationError({"size_bytes": "A positive size_bytes value is required."})
 
         delivery_mode = str(request.data.get("delivery_mode") or "direct").strip().lower()
-        if delivery_mode not in {"direct", "watcher"}:
-            raise ValidationError({"delivery_mode": "delivery_mode must be direct or watcher."})
+        if delivery_mode == "watcher":
+            delivery_mode = "acquisition_agent"
+        if delivery_mode not in {"direct", "acquisition_agent"}:
+            raise ValidationError({"delivery_mode": "delivery_mode must be direct or acquisition_agent (watcher is accepted as a legacy value)."})
 
         if run_id and not Run.objects.filter(pk=run_id, sample__experiment__project=project).exists():
             raise ValidationError({"run": "Run must belong to the selected project."})
@@ -7538,13 +7937,13 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
 
         source_fingerprint = str(incoming_metadata.get("source_fingerprint") or "")
         source_relative_path = str(incoming_metadata.get("source_relative_path") or "")
-        if watcher_label and staged_route and source_fingerprint and source_relative_path:
+        if acquisition_agent_label and staged_route and source_fingerprint and source_relative_path:
             existing_session = DirectUploadSession.objects.filter(
                 project=project,
                 run_id=run_id,
                 filename=filename,
                 size_bytes=size_bytes,
-                metadata__uploader_agent=watcher_label,
+                metadata__uploader_agent=acquisition_agent_label,
                 metadata__route_id=staged_route.id,
                 metadata__source_relative_path=source_relative_path,
                 metadata__source_fingerprint=source_fingerprint,
@@ -7578,7 +7977,7 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
             metadata={
                 **incoming_metadata,
                 "delivery_mode": delivery_mode,
-                "uploader_agent": watcher_label or "",
+                "uploader_agent": acquisition_agent_label or "",
             },
         )
         serializer = self.get_serializer(session)
@@ -7679,10 +8078,10 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
 
         delivery_mode = str((session.metadata or {}).get("delivery_mode") or "direct").strip().lower()
         directory_bundle = bool((session.metadata or {}).get("directory_bundle"))
-        if delivery_mode == "watcher":
+        if delivery_mode == "acquisition_agent":
             if destination.exists():
                 temp_destination.unlink(missing_ok=True)
-                raise ValidationError({"storage_path": "A file already exists at the watcher inbox destination path."})
+                raise ValidationError({"storage_path": "A file already exists at the acquisition-agent inbox destination path."})
             shutil.copy2(temp_destination, destination)
             temp_destination.unlink(missing_ok=True)
             session.checksum_sha256 = checksum
@@ -7950,7 +8349,9 @@ class AcquisitionWorklistViewSet(AuthenticatedModelViewSet):
         pair_errors = validate_hye_worklist_pairs(worklist)
         if pair_errors:
             raise ValidationError({"hye_pairs": pair_errors})
-        if worklist.entries.filter(is_active=True).filter(Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE)).exists():
+        if worklist.entries.filter(is_active=True).filter(
+            Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE) | Q(qc_standard__analysis_type="hye_ratio")
+        ).exists():
             metadata = {**(worklist.metadata or {})}
             metadata["hye_target_profile"] = metadata.get("hye_target_profile") or hye_target_profile_snapshot()
             worklist.metadata = metadata
@@ -8007,6 +8408,23 @@ class HyeTargetProfileViewSet(AuthenticatedModelViewSet):
         return queryset
 
 
+class QcStandardViewSet(AuthenticatedModelViewSet):
+    queryset = QcStandard.objects.all()
+    serializer_class = QcStandardSerializer
+    write_requires_admin = True
+    search_fields = ("code", "name", "description")
+    ordering_fields = ("name", "code", "version", "created_at", "updated_at")
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        active = self.request.query_params.get("active")
+        if active is not None:
+            queryset = queryset.filter(active=active.lower() in {"true", "1", "yes"})
+        elif not is_admin(self.request.user):
+            queryset = queryset.filter(active=True)
+        return queryset
+
+
 class ReferenceAssetViewSet(AuthenticatedModelViewSet):
     queryset = ReferenceAsset.objects.select_related("project", "experiment", "uploaded_by")
     serializer_class = ReferenceAssetSerializer
@@ -8016,7 +8434,7 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
     ordering_fields = ("filename", "asset_type", "created_at", "updated_at", "size_bytes")
 
     def get_queryset(self):
-        queryset = self.queryset.filter(active=True)
+        queryset = self.queryset if is_admin(self.request.user) else self.queryset.filter(active=True)
         if is_admin(self.request.user):
             return queryset
         project_ids = accessible_project_ids(self.request.user)
@@ -8025,6 +8443,15 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
             | Q(project_id__in=project_ids)
             | Q(experiment__project_id__in=project_ids)
         ).distinct()
+
+    @action(detail=True, methods=["post"], url_path="set-active")
+    def set_active(self, request, pk=None):
+        if not is_admin(request.user):
+            raise PermissionDenied("Only admins can change shared reference asset status.")
+        asset = self.get_object()
+        asset.active = bool(request.data.get("active", False))
+        asset.save(update_fields=["active", "updated_at"])
+        return Response(self.get_serializer(asset).data)
 
     def create(self, request, *args, **kwargs):
         raise MethodNotAllowed("POST", detail="Upload reference assets through /reference-assets/upload/.")

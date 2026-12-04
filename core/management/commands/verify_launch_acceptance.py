@@ -78,13 +78,13 @@ class Command(BaseCommand):
         ]
         now = timezone.now()
         fresh_since = now - timedelta(seconds=max(1, int(options["stale_seconds"])))
-        fresh_watchers = ProcessingNode.objects.filter(
-            node_type="watcher",
+        fresh_acquisition_agents = ProcessingNode.objects.filter(
+            node_type="acquisition_agent",
             last_heartbeat_at__gte=fresh_since,
         ).count()
         fresh_processors = ProcessingNode.objects.filter(
             last_heartbeat_at__gte=fresh_since,
-        ).exclude(node_type="watcher").count()
+        ).exclude(node_type="acquisition_agent").count()
         expected_run_count = max(len(runs), active_entries.count())
         completed_job_ids = [job.id for job in completed_jobs]
         artifact_job_ids = set(
@@ -139,9 +139,9 @@ class Command(BaseCommand):
             ),
             self._check(
                 "agent_heartbeats",
-                fresh_watchers > 0 and fresh_processors > 0,
-                {"watchers": fresh_watchers, "processors": fresh_processors, "stale_seconds": options["stale_seconds"]},
-                "watcher and processor agents have fresh heartbeats",
+                fresh_acquisition_agents > 0 and fresh_processors > 0,
+                {"acquisition_agents": fresh_acquisition_agents, "processors": fresh_processors, "stale_seconds": options["stale_seconds"]},
+                "acquisition agents and processors have fresh heartbeats",
             ),
         ]
         if not options["skip_qc"]:

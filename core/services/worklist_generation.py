@@ -52,8 +52,11 @@ def generated_worklist_rows(generated: GeneratedWorklist) -> list[dict[str, obje
         replicate = replicate_by_filename.get(filename, position)
         is_preblank = "_preblank" in filename.lower()
         hye_match = re.search(r"(?:^|[_\-\s])HYE[_\-\s]?([AB])(?:[_\-\s]|$)", filename, re.IGNORECASE)
+        pq500_match = re.search(r"(?:^|[_\-\s])PQ500(?:[_\-\s]|$)", filename, re.IGNORECASE)
         if hye_match or normalized_type == "hye":
             file_role = "hye"
+        elif pq500_match or normalized_type == "pq500":
+            file_role = "pq500"
         elif normalized_type in {"trueblank", "true_blank"}:
             file_role = "true_blank"
         elif normalized_type == "blank" or is_preblank:
@@ -78,7 +81,7 @@ def generated_worklist_rows(generated: GeneratedWorklist) -> list[dict[str, obje
             file_role = "library"
         else:
             file_role = "sample"
-        qc_program = "hye" if hye_match else ""
+        qc_program = "hye" if hye_match else "pq500" if pq500_match or normalized_type == "pq500" else ""
         sample_name = f"HYE-{hye_match.group(1).upper()}" if hye_match else filename
         pair_label = ""
         if hye_match:

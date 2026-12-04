@@ -28,7 +28,7 @@ from core.models import (
 
 
 class Command(BaseCommand):
-    help = "Create a multi-project tagged operations fixture for watcher/processor validation."
+    help = "Create a multi-project tagged operations fixture for acquisition-agent/processor validation."
 
     def add_arguments(self, parser):
         parser.add_argument("--code-prefix", default="OPS-TAGGED")
@@ -104,11 +104,11 @@ class Command(BaseCommand):
             defaults={
                 "status": WorklistStatus.READY,
                 "generated_by": user,
-                "notes": "Generated for watcher, processor, HYE, and PRTC tagged-run smoke testing.",
+                "notes": "Generated for acquisition agent, processor, HYE, and PRTC tagged-run smoke testing.",
                 "metadata": {
                     "setup_source": "tagged_operations_fixture",
                     "processing_pipeline_id": pipeline.id,
-                    "watcher_matching": "expected_filename",
+                    "acquisition_agent_matching": "expected_filename",
                 },
             },
         )
@@ -118,7 +118,7 @@ class Command(BaseCommand):
             **(worklist.metadata or {}),
             "setup_source": "tagged_operations_fixture",
             "processing_pipeline_id": pipeline.id,
-            "watcher_matching": "expected_filename",
+            "acquisition_agent_matching": "expected_filename",
         }
         worklist.save(update_fields=["status", "generated_by", "metadata", "updated_at"])
         worklist.entries.all().delete()
@@ -243,7 +243,7 @@ class Command(BaseCommand):
             block_label=f"Project {project.code}",
             metadata={
                 "setup_source": "tagged_operations_fixture",
-                "watcher_match_key": expected_filename,
+                "acquisition_agent_match_key": expected_filename,
                 "sample_name": sample.name,
                 "sample_external_id": sample.external_id,
                 "qc_program": qc_program,

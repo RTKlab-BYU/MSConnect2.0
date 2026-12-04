@@ -64,11 +64,11 @@ class Command(BaseCommand):
                 sample, _ = Sample.objects.update_or_create(experiment=experiment, name=f"Sample {file_number:02d}")
                 run, _ = Run.objects.update_or_create(
                     sample=sample, run_name=f"{code} E{experiment_number} R{file_number:02d}",
-                    defaults={"expected_filename": filename, "file_role": RunFileRole.SAMPLE, "metadata": {"watcher_match_key": filename}},
+                    defaults={"expected_filename": filename, "file_role": RunFileRole.SAMPLE, "metadata": {"acquisition_agent_match_key": filename}},
                 )
                 WorklistEntry.objects.update_or_create(
                     worklist=worklist, position=file_number,
-                    defaults={"run": run, "expected_filename": filename, "file_role": RunFileRole.SAMPLE, "metadata": {"watcher_match_key": filename}},
+                    defaults={"run": run, "expected_filename": filename, "file_role": RunFileRole.SAMPLE, "metadata": {"acquisition_agent_match_key": filename}},
                 )
         self.stdout.write(self.style.SUCCESS(f"created lifecycle fixture project={code} experiments=2 files=20 incoming={incoming} pipeline={pipeline.id}"))
 

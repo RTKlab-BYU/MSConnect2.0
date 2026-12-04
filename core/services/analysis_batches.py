@@ -29,7 +29,7 @@ from core.services.organism_references import normalize_organisms, organism_sele
 
 def queue_project_analysis_batches(
     *, project, user, experiment=None, pipeline_id=None, executor="local", organisms=None, diann_settings=None,
-    speclib_mode="reuse", speclib_path="",
+    sample_type="real_sample", speclib_mode="reuse", speclib_path="",
 ):
     if executor not in AnalysisExecutor.values:
         raise ValueError("executor must be 'local' or 'slurm'.")
@@ -47,6 +47,7 @@ def queue_project_analysis_batches(
             source_parameters=source_parameters,
             organisms_override=organisms,
             settings_override=diann_settings,
+            sample_type=sample_type,
             speclib_mode=speclib_mode,
             speclib_path=speclib_path,
         )
@@ -203,6 +204,7 @@ def _snapshot_parameters(
     source_parameters: dict | None = None,
     organisms_override=None,
     settings_override: dict | None = None,
+    sample_type="real_sample",
     speclib_mode="reuse",
     speclib_path="",
 ) -> tuple[dict, dict]:
@@ -221,7 +223,9 @@ def _snapshot_parameters(
         or ["human", "yeast", "ecoli"]
     )
 
-    current = normalize_diann_settings(parameters.get("settings") or parameters)
+    sample_presets = parameters.get("diann_sample_type_presets") or {}
+    selected_preset = sample_presets.get(sample_type) if isinstance(sample_presets, dict) else None
+    current = normalize_diann_settings(selected_preset or parameters.get("settings") or parameters)
     if settings_override:
         proposed = normalize_diann_settings(settings_override)
         experimental = {
@@ -240,6 +244,7 @@ def _snapshot_parameters(
         current = normalize_diann_settings(merged)
 
     parameters["organisms"] = organisms
+    parameters["sample_type"] = sample_type
     parameters["execution_mode"] = "nextflow"
     parameters.setdefault("nextflow_workflow", "/opt/msconnect/nextflow/diann/main.nf")
     parameters.setdefault("nextflow_config", "/opt/msconnect/nextflow/diann/nextflow.config")

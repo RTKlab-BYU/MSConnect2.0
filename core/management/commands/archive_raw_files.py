@@ -73,18 +73,27 @@ class Command(BaseCommand):
             queryset = queryset.filter(run__isnull=False)
 
         archived_count = 0
-        for raw_file in queryset[:limit]:
+        # Apply the limit to successful archives, not to the first N rows in
+        # the table. Older files are usually already archived, so slicing the
+        # queryset first can otherwise leave newer files waiting forever.
+        for raw_file in queryset.iterator(chunk_size=max(limit, 100)):
             if not force and self._has_required_verified_copies(raw_file=raw_file, backup_roots=backup_roots):
                 continue
-            self._archive_one(raw_file=raw_file, archive_roots=archive_roots, backup_roots=backup_roots, force=force)
+            try:
+                self._archive_one(raw_file=raw_file, archive_roots=archive_roots, backup_roots=backup_roots, force=force)
+            except Exception as exc:
+                # A single missing source, full destination, or failed network
+                # copy must not take down the continuous worker or block later
+                # files in this pass. Keep the failure visible for operators.
+                self.stderr.write(self.style.ERROR(f"archive failed for raw file {raw_file.id} ({raw_file.filename}): {exc}"))
+                continue
             archived_count += 1
+            if archived_count >= limit:
+                break
         return archived_count
 
     def _archive_one(self, *, raw_file, archive_roots, backup_roots, force):
         source_path = Path(raw_file.storage_path).resolve()
-        if not source_path.exists():
-            raise CommandError(f"Raw file storage path does not exist: {source_path}")
-
         estimated_bytes = max(raw_file.size_bytes, source_path.stat().st_size if source_path.is_file() else raw_file.size_bytes)
         archive_root = choose_storage_root(
             archive_roots,
@@ -111,6 +120,8 @@ class Command(BaseCommand):
         archive, _created = self._with_db_retry(begin_archive)
 
         try:
+            if not source_path.exists():
+                raise CommandError(f"Raw file storage path does not exist: {source_path}")
             if force or not archive_path.exists():
                 zip_raw_path(source_path, archive_path)
             checksum, size_bytes = sha256_file(archive_path)
@@ -197,5 +208,9 @@ class Command(BaseCommand):
         if not archive:
             return False
         archive_copies = archive.copies.filter(copy_role="archive", status=RawFileArchiveCopyStatus.VERIFIED).count()
-        backup_copies = archive.copies.filter(copy_role="backup", status=RawFileArchiveCopyStatus.VERIFIED).count()
-        return archive_copies >= 1 and backup_copies >= len(backup_roots)
+        verified_backup_roots = set(
+            archive.copies.filter(copy_role="backup", status=RawFileArchiveCopyStatus.VERIFIED)
+            .values_list("storage_root", flat=True)
+        )
+        required_backup_roots = {str(Path(root).resolve()) for root in backup_roots}
+        return archive_copies >= 1 and required_backup_roots.issubset(verified_backup_roots)

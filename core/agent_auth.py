@@ -42,11 +42,15 @@ class AgentTokenAuthentication(BaseAuthentication):
         if not token:
             raise AuthenticationFailed("Missing agent bearer token.")
 
-        configured_tokens = [("watcher", "service", settings.MSCONNECT_WATCHER_TOKEN)]
-        configured_tokens.extend(
-            ("watcher", label, configured_token)
-            for label, configured_token in settings.MSCONNECT_WATCHER_TOKENS.items()
-        )
+        configured_tokens = []
+        for token_label, configured_token in (
+            ("service", settings.MSCONNECT_ACQUISITION_AGENT_TOKEN),
+            ("service", settings.MSCONNECT_WATCHER_TOKEN),
+            *settings.MSCONNECT_ACQUISITION_AGENT_TOKENS.items(),
+            *settings.MSCONNECT_WATCHER_TOKENS.items(),
+        ):
+            if configured_token and not any(token == configured_token for _role, _label, token in configured_tokens):
+                configured_tokens.append(("acquisition_agent", token_label, configured_token))
         configured_tokens.append(("processor", "service", settings.MSCONNECT_PROCESSOR_TOKEN))
         for role, token_label, configured_token in configured_tokens:
             if configured_token and token == configured_token:
@@ -62,7 +66,7 @@ class AgentTokenAuthentication(BaseAuthentication):
             active=True, provisioning_status="ready", agent_token_hash=token_hash
         ).only("name", "token_label").first()
         if agent:
-            return AgentIdentity("watcher", agent.token_label, agent.name), token
+            return AgentIdentity("acquisition_agent", agent.token_label, agent.name), token
         node = ProcessingNode.objects.filter(
             provisioning_status="ready", agent_token_hash=token_hash
         ).only("name").first()

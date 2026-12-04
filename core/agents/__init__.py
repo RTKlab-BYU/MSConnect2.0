@@ -1,1 +1,1 @@
-"""Runtime helpers for non-human watcher and processor agents."""
+"""Runtime helpers for non-human acquisition and processor agents."""

@@ -196,6 +196,7 @@ class RunFileRole(models.TextChoices):
     QC = "qc", "QC"
     HYE = "hye", "HYE"
     PRTC = "prtc", "PRTC"
+    PQ500 = "pq500", "PQ500"
     LIBRARY = "library", "Library"
     BLANK = "blank", "Blank"
     TRUE_BLANK = "true_blank", "True blank"
@@ -207,6 +208,34 @@ class QcProgram(models.TextChoices):
     NONE = "", "None"
     HYE = "hye", "HYE"
     PRTC = "prtc", "PRTC"
+    PQ500 = "pq500", "PQ500"
+
+
+class QcStandardMaterial(models.TextChoices):
+    SYNTHETIC_PEPTIDE_MIX = "synthetic_peptide_mix", "Synthetic peptide mix"
+    PROTEIN_MIX = "protein_mix", "Protein mix"
+    MATRIX_MATCHED = "matrix_matched", "Matrix matched"
+    OTHER = "other", "Other"
+
+
+class QcStandardApplication(models.TextChoices):
+    SYSTEM_SUITABILITY = "system_suitability", "System suitability"
+    RELATIVE_QUANTIFICATION = "relative_quantification", "Relative quantification"
+    ABSOLUTE_QUANTIFICATION = "absolute_quantification", "Absolute quantification"
+    PROCESS_CONTROL = "process_control", "Process control"
+    OTHER = "other", "Other"
+
+
+class QcStandardSampleMode(models.TextChoices):
+    IN_SAMPLE = "in_sample", "Spiked into sample"
+    SEPARATE_INJECTION = "separate_injection", "Separate injection"
+    EITHER = "either", "Either"
+
+
+class QcStandardProcessingStage(models.TextChoices):
+    AFTER_DIANN = "after_diann", "After DIA-NN identification"
+    AFTER_QUANTIFICATION = "after_quantification", "After DIA-NN quantification"
+    COMBINED = "combined", "DIA-NN plus downstream analysis"
 
 
 class WorklistStatus(models.TextChoices):
@@ -727,6 +756,7 @@ class Run(TimestampedModel):
     status = models.CharField(max_length=32, choices=RunStatus.choices, default=RunStatus.PLANNED)
     file_role = models.CharField(max_length=32, choices=RunFileRole.choices, default=RunFileRole.SAMPLE)
     qc_program = models.CharField(max_length=32, choices=QcProgram.choices, blank=True, default=QcProgram.NONE)
+    qc_standard = models.ForeignKey("QcStandard", on_delete=models.PROTECT, blank=True, null=True, related_name="runs")
     expected_filename = models.CharField(max_length=255, blank=True)
     worklist_position = models.PositiveIntegerField(blank=True, null=True)
     hye_pair_label = models.CharField(max_length=64, blank=True)
@@ -950,6 +980,58 @@ class HyeTargetProfile(TimestampedModel):
         return f"{self.name} v{self.version}"
 
 
+class QcStandard(TimestampedModel):
+    """Versioned definition and downstream processing contract for a QC standard."""
+
+    code = models.SlugField(max_length=64)
+    name = models.CharField(max_length=128)
+    version = models.CharField(max_length=32, default="1.0")
+    description = models.TextField(blank=True)
+    material_type = models.CharField(max_length=32, choices=QcStandardMaterial.choices, default=QcStandardMaterial.OTHER)
+    matrix = models.CharField(max_length=128, blank=True)
+    application = models.CharField(max_length=32, choices=QcStandardApplication.choices, default=QcStandardApplication.OTHER)
+    sample_mode = models.CharField(max_length=32, choices=QcStandardSampleMode.choices, default=QcStandardSampleMode.EITHER)
+    quantification_method = models.CharField(max_length=64, blank=True)
+    analysis_type = models.CharField(max_length=64, default="generic")
+    processing_stage = models.CharField(max_length=32, choices=QcStandardProcessingStage.choices, default=QcStandardProcessingStage.AFTER_QUANTIFICATION)
+    diann_required = models.BooleanField(default=True)
+    downstream_tool = models.CharField(max_length=64, blank=True)
+    analytes = models.JSONField(default=list, blank=True)
+    acceptance_criteria = models.JSONField(default=dict, blank=True)
+    processing_config = models.JSONField(default=dict, blank=True)
+    worklist_policy = models.JSONField(default=dict, blank=True)
+    active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        ordering = ("name", "version")
+        constraints = (models.UniqueConstraint(fields=("code", "version"), name="uniq_qc_standard_code_version"),)
+
+    def __str__(self) -> str:
+        return f"{self.name} v{self.version}"
+
+    def snapshot(self):
+        return {
+            "id": self.id,
+            "code": self.code,
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "material_type": self.material_type,
+            "matrix": self.matrix,
+            "application": self.application,
+            "sample_mode": self.sample_mode,
+            "quantification_method": self.quantification_method,
+            "analysis_type": self.analysis_type,
+            "processing_stage": self.processing_stage,
+            "diann_required": self.diann_required,
+            "downstream_tool": self.downstream_tool,
+            "analytes": self.analytes,
+            "acceptance_criteria": self.acceptance_criteria,
+            "processing_config": self.processing_config,
+            "worklist_policy": self.worklist_policy,
+        }
+
+
 class ProjectAssistantThread(TimestampedModel):
     """A private, persistent assistant conversation scoped to one project."""
 
@@ -986,6 +1068,7 @@ class WorklistEntry(TimestampedModel):
     position = models.PositiveIntegerField()
     file_role = models.CharField(max_length=32, choices=RunFileRole.choices, default=RunFileRole.SAMPLE)
     qc_program = models.CharField(max_length=32, choices=QcProgram.choices, blank=True, default=QcProgram.NONE)
+    qc_standard = models.ForeignKey("QcStandard", on_delete=models.PROTECT, blank=True, null=True, related_name="worklist_entries")
     expected_filename = models.CharField(max_length=255)
     is_active = models.BooleanField(default=True, db_index=True)
     injection_volume_ul = models.FloatField(blank=True, null=True)
@@ -1008,6 +1091,7 @@ class WorklistEntry(TimestampedModel):
     def save(self, *args, **kwargs):
         self.run.file_role = self.file_role
         self.run.qc_program = self.qc_program or _qc_program_from_role(self.file_role)
+        self.run.qc_standard = self.qc_standard
         self.run.expected_filename = self.expected_filename
         self.run.worklist_position = self.position
         self.run.hye_pair_label = self.hye_pair_label
@@ -1015,6 +1099,7 @@ class WorklistEntry(TimestampedModel):
             update_fields=[
                 "file_role",
                 "qc_program",
+                "qc_standard",
                 "expected_filename",
                 "worklist_position",
                 "hye_pair_label",
@@ -1036,6 +1121,8 @@ def _qc_program_from_role(file_role: str) -> str:
         return QcProgram.HYE
     if file_role == RunFileRole.PRTC:
         return QcProgram.PRTC
+    if file_role == RunFileRole.PQ500:
+        return QcProgram.PQ500
     return QcProgram.NONE
 
 

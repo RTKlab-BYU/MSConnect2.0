@@ -121,7 +121,7 @@ class OperationalSmokeCommandTests(TestCase):
             run.status = RunStatus.PROCESSED
             run.save(update_fields=["status", "updated_at"])
             now = timezone.now()
-            ProcessingNode.objects.create(name="launch-watcher", node_type="watcher", last_heartbeat_at=now)
+            ProcessingNode.objects.create(name="launch-acquisition-agent", node_type="acquisition_agent", last_heartbeat_at=now)
             ProcessingNode.objects.create(name="launch-processor", node_type="processor", last_heartbeat_at=now)
 
             call_command(
@@ -264,8 +264,8 @@ class OperationalSmokeCommandTests(TestCase):
                 PeptideQuant.objects.create(job=job, peptide=peptide, value=5.0 + index)
 
             ProcessingNode.objects.create(
-                name="tagged-watcher-test",
-                node_type="watcher",
+                name="tagged-acquisition-agent-test",
+                node_type="acquisition_agent",
                 status=ProcessingNodeStatus.IDLE,
                 last_heartbeat_at=timezone.now(),
             )
@@ -279,7 +279,10 @@ class OperationalSmokeCommandTests(TestCase):
             call_command("verify_tagged_operations_fixture", code_prefix="OPS-COMPLETE")
 
     def test_archive_raw_files_creates_verified_archive_and_backup_copy(self):
-        with TemporaryDirectory() as temp_dir:
+        # Keep archive test data on the project volume. The host system volume
+        # can be nearly full even when the configured MSConnect data volume has
+        # ample space, which otherwise makes choose_storage_root reject it.
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as temp_dir:
             root = Path(temp_dir)
             raw_root = root / "raw"
             archive_root = root / "archive"
@@ -311,6 +314,13 @@ class OperationalSmokeCommandTests(TestCase):
                 call_command("archive_raw_files", raw_file_id=raw_file.id)
                 call_command("verify_archives", raw_file_id=raw_file.id, restore_test=True)
 
+            second_backup_root = root / "backup-2"
+            with override_settings(
+                MSCONNECT_ARCHIVE_ROOTS=[str(archive_root)],
+                MSCONNECT_BACKUP_ROOTS=[str(backup_root), str(second_backup_root)],
+            ):
+                call_command("archive_raw_files", raw_file_id=raw_file.id)
+
             archive = RawFileArchive.objects.get(raw_file=raw_file)
             self.assertEqual(archive.status, RawFileArchiveStatus.VERIFIED)
             self.assertTrue(Path(archive.archive_path).exists())
@@ -319,8 +329,73 @@ class OperationalSmokeCommandTests(TestCase):
                     archive=archive,
                     status=RawFileArchiveCopyStatus.VERIFIED,
                 ).count(),
-                2,
+                3,
             )
+
+    def test_archive_batch_skips_completed_rows_before_applying_limit(self):
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as temp_dir:
+            root = Path(temp_dir)
+            archive_root = root / "archive"
+            raw_files = []
+            for index in range(2):
+                source = root / "raw" / f"sample-{index}.raw"
+                source.parent.mkdir(exist_ok=True)
+                source.write_bytes(f"sample-{index}".encode())
+                from ingest.services import hash_path
+
+                checksum, size_bytes = hash_path(source)
+                raw_files.append(
+                    RawFile.objects.create(
+                        source_path=str(source),
+                        storage_path=str(source),
+                        filename=source.name,
+                        checksum_sha256=checksum,
+                        size_bytes=size_bytes,
+                        imported_at=timezone.now(),
+                        status=RawFileStatus.IMPORTED,
+                    )
+                )
+
+            with override_settings(MSCONNECT_ARCHIVE_ROOTS=[str(archive_root)], MSCONNECT_BACKUP_ROOTS=[]):
+                call_command("archive_raw_files", raw_file_id=raw_files[0].id)
+                call_command("archive_raw_files", limit=1)
+
+            self.assertEqual(RawFileArchive.objects.filter(raw_file=raw_files[0], status=RawFileArchiveStatus.VERIFIED).count(), 1)
+            self.assertEqual(RawFileArchive.objects.filter(raw_file=raw_files[1], status=RawFileArchiveStatus.VERIFIED).count(), 1)
+
+    def test_archive_batch_continues_after_a_file_failure(self):
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as temp_dir:
+            root = Path(temp_dir)
+            archive_root = root / "archive"
+            missing = RawFile.objects.create(
+                source_path=str(root / "missing.raw"),
+                storage_path=str(root / "missing.raw"),
+                filename="missing.raw",
+                checksum_sha256="a" * 64,
+                size_bytes=1,
+                imported_at=timezone.now(),
+                status=RawFileStatus.IMPORTED,
+            )
+            source = root / "valid.raw"
+            source.write_bytes(b"valid raw data")
+            from ingest.services import hash_path
+
+            checksum, size_bytes = hash_path(source)
+            valid = RawFile.objects.create(
+                source_path=str(source),
+                storage_path=str(source),
+                filename=source.name,
+                checksum_sha256=checksum,
+                size_bytes=size_bytes,
+                imported_at=timezone.now(),
+                status=RawFileStatus.IMPORTED,
+            )
+
+            with override_settings(MSCONNECT_ARCHIVE_ROOTS=[str(archive_root)], MSCONNECT_BACKUP_ROOTS=[]):
+                call_command("archive_raw_files", limit=1)
+
+            self.assertEqual(RawFileArchive.objects.get(raw_file=missing).status, RawFileArchiveStatus.FAILED)
+            self.assertEqual(RawFileArchive.objects.get(raw_file=valid).status, RawFileArchiveStatus.VERIFIED)
 
     def test_archive_restore_rejects_zip_path_traversal(self):
         with TemporaryDirectory() as temp_dir:
@@ -489,7 +564,7 @@ class OperationalSmokeCommandTests(TestCase):
             worklist = project.experiments.get().worklists.get()
             entries = list(WorklistEntry.objects.filter(worklist=worklist).order_by("position"))
 
-            self.assertEqual(worklist.metadata["watcher_matching"], "expected_filename")
+            self.assertEqual(worklist.metadata["acquisition_agent_matching"], "expected_filename")
             self.assertEqual(worklist.metadata["filename_count"], 3)
             self.assertEqual(entries[0].expected_filename, Path(filenames[0]).name)
             self.assertEqual(entries[1].expected_filename, Path(filenames[1]).name)

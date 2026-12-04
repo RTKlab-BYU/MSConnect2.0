@@ -17,7 +17,7 @@ from django.core.management.base import BaseCommand, CommandError
 from core.agents.client import AgentApiClient, AgentApiError
 from core.agents.diagnostics import write_heartbeat_marker
 from core.agents.discovery import resolve_api_base_url
-from core.management.commands.run_watcher_agent import _acquisition_fingerprint
+from core.management.commands.run_acquisition_agent import _acquisition_fingerprint
 
 
 class State:
@@ -56,16 +56,16 @@ class Command(BaseCommand):
     help = "Poll server-managed acquisition routes, stage stable files, and upload verified spool copies."
 
     def add_arguments(self, parser):
-        parser.add_argument("--interval", type=int, default=settings.WATCHER_INTERVAL_SECONDS)
+        parser.add_argument("--interval", type=int, default=settings.ACQUISITION_AGENT_INTERVAL_SECONDS)
         parser.add_argument("--once", action="store_true")
-        parser.add_argument("--stability-checks", type=int, default=settings.WATCHER_STABILITY_CHECKS)
+        parser.add_argument("--stability-checks", type=int, default=settings.ACQUISITION_AGENT_STABILITY_CHECKS)
         parser.add_argument("--chunk-size", type=int, default=settings.MSCONNECT_UPLOAD_CHUNK_SIZE_BYTES)
 
     def handle(self, *args, **options):
         if not settings.MSCONNECT_AGENT_TOKEN:
             raise CommandError("MSCONNECT_AGENT_TOKEN must be set for the staged upload agent.")
         agent_name = settings.MSCONNECT_AGENT_NAME or socket.gethostname()
-        base_url = resolve_api_base_url(role="watcher", token=settings.MSCONNECT_AGENT_TOKEN, configured_base_url=settings.MSCONNECT_API_BASE_URL)
+        base_url = resolve_api_base_url(role="acquisition_agent", token=settings.MSCONNECT_AGENT_TOKEN, configured_base_url=settings.MSCONNECT_API_BASE_URL)
         if not base_url:
             raise CommandError("Unable to locate the Django API. Set MSCONNECT_API_BASE_URL.")
         client = AgentApiClient(base_url=base_url, token=settings.MSCONNECT_AGENT_TOKEN)
@@ -243,7 +243,7 @@ class Command(BaseCommand):
                 if time.monotonic() - last_heartbeat >= max(5, int(settings.MSCONNECT_AGENT_HEARTBEAT_SECONDS)):
                     client.heartbeat(
                         name=settings.MSCONNECT_AGENT_NAME or socket.gethostname(),
-                        node_type="watcher",
+                        node_type="acquisition_agent",
                         status="busy",
                         container_image=settings.MSCONNECT_IMAGE,
                         metadata={
@@ -314,7 +314,7 @@ class Command(BaseCommand):
             client.report_config_validation(validation)
             client.heartbeat(
                 name=agent_name,
-                node_type="watcher",
+                node_type="acquisition_agent",
                 status="idle",
                 container_image=settings.MSCONNECT_IMAGE,
                 metadata={
@@ -332,7 +332,7 @@ class Command(BaseCommand):
                 release_version=settings.MSCONNECT_RELEASE_VERSION,
             )
         finally:
-            write_heartbeat_marker(agent_name=agent_name, role="watcher", status="idle", node_type="watcher")
+            write_heartbeat_marker(agent_name=agent_name, role="acquisition_agent", status="idle", node_type="acquisition_agent")
 
 
 def _directory_is_readable(path: Path) -> bool:

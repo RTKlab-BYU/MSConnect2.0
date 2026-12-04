@@ -30,7 +30,7 @@ class Command(BaseCommand):
         completed_jobs = jobs.filter(status=ProcessingStatus.COMPLETE)
         failures = []
         if not raw_files.exists():
-            failures.append("no raw files were imported by watcher")
+            failures.append("no raw files were imported by the acquisition agent")
         if raw_files.exclude(status__in=[RawFileStatus.IMPORTED, RawFileStatus.PROCESSED]).exists():
             failures.append("one or more raw files have an unexpected status")
         if not jobs.exists():

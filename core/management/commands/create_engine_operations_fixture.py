@@ -143,7 +143,7 @@ class Command(BaseCommand):
                     "setup_source": "engine_operations_fixture",
                     "processing_pipeline_id": pipeline.id,
                     "required_engine": engine,
-                    "watcher_matching": "expected_filename",
+                    "acquisition_agent_matching": "expected_filename",
                 },
             },
         )
@@ -155,7 +155,7 @@ class Command(BaseCommand):
             "setup_source": "engine_operations_fixture",
             "processing_pipeline_id": pipeline.id,
             "required_engine": engine,
-            "watcher_matching": "expected_filename",
+            "acquisition_agent_matching": "expected_filename",
         }
         worklist.save(update_fields=["status", "generated_by", "metadata", "updated_at"])
 
@@ -189,7 +189,7 @@ class Command(BaseCommand):
                 expected_filename=expected_filename,
                 metadata={
                     "engine": engine,
-                    "watcher_match_key": expected_filename,
+                    "acquisition_agent_match_key": expected_filename,
                     "required_engine": engine,
                 },
             )

@@ -52,7 +52,11 @@ def resolve_api_base_url(*, role: str, token: str, configured_base_url: str | No
         try:
             client = AgentApiClient(base_url=candidate.base_url, token=token, timeout=5, retries=1)
             payload = client.ping()
-            if payload.get("agent_role") == role:
+            expected_role = "acquisition_agent" if role == "watcher" else role
+            reported_role = payload.get("canonical_agent_role") or payload.get("agent_role")
+            if reported_role == "watcher":
+                reported_role = "acquisition_agent"
+            if reported_role == expected_role:
                 return candidate.base_url
         except AgentApiError:
             continue

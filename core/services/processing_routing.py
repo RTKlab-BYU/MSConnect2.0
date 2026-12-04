@@ -64,7 +64,7 @@ def job_dependencies_satisfied(job: ProcessingJob) -> bool:
     if not raw_file:
         return False
     if _required_engine_for_job(job) in {"diann", "dia-nn"}:
-        # Old watcher records can have a stale queued conversion job. Native
+        # Older acquisition-agent records can have a stale queued conversion job. Native
         # DIA-NN input must not wait for that unrelated intermediate job.
         return True
     raw_path = str(getattr(raw_file, "storage_path", "") or "").lower()
@@ -78,7 +78,7 @@ def job_dependencies_satisfied(job: ProcessingJob) -> bool:
 
     # Existing manually-created jobs may intentionally run DIA-NN directly
     # from vendor RAW.  Only enforce the dependency when this raw file has an
-    # explicit conversion job queued by the watcher/rerun path.
+    # explicit conversion job queued by the acquisition-agent/rerun path.
     return not any(
         is_spectra_conversion_job(candidate)
         for candidate in raw_file.processing_jobs.all()

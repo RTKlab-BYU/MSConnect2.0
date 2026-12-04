@@ -30,6 +30,7 @@ from .models import (
     Protein,
     ProteinIdentification,
     ProteinQuant,
+    QcStandard,
     RawFile,
     RawFileArchive,
     RawFileArchiveCopy,
@@ -63,6 +64,13 @@ class AcquisitionRouteAdmin(admin.ModelAdmin):
 class HyeTargetProfileAdmin(admin.ModelAdmin):
     list_display = ("name", "version", "active", "updated_at")
     search_fields = ("name", "version")
+
+
+@admin.register(QcStandard)
+class QcStandardAdmin(admin.ModelAdmin):
+    list_display = ("name", "code", "version", "application", "analysis_type", "active", "updated_at")
+    list_filter = ("active", "application", "analysis_type", "material_type")
+    search_fields = ("name", "code", "description")
     list_filter = ("active",)
 
 

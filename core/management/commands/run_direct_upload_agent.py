@@ -11,7 +11,7 @@ from django.core.management.base import BaseCommand, CommandError
 from core.agents.client import AgentApiClient, AgentApiError
 from core.agents.diagnostics import write_heartbeat_marker
 from core.agents.discovery import resolve_api_base_url
-from core.management.commands.run_watcher_agent import _acquisition_fingerprint
+from core.management.commands.run_acquisition_agent import _acquisition_fingerprint
 
 
 class Command(BaseCommand):
@@ -20,9 +20,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--source", default=settings.MSCONNECT_UPLOAD_SOURCE_ROOT)
         parser.add_argument("--project-id", default=settings.MSCONNECT_UPLOAD_PROJECT_ID)
-        parser.add_argument("--interval", type=int, default=settings.WATCHER_INTERVAL_SECONDS)
+        parser.add_argument("--interval", type=int, default=settings.ACQUISITION_AGENT_INTERVAL_SECONDS)
         parser.add_argument("--once", action="store_true")
-        parser.add_argument("--stability-checks", type=int, default=settings.WATCHER_STABILITY_CHECKS)
+        parser.add_argument("--stability-checks", type=int, default=settings.ACQUISITION_AGENT_STABILITY_CHECKS)
         parser.add_argument("--chunk-size", type=int, default=settings.MSCONNECT_UPLOAD_CHUNK_SIZE_BYTES)
 
     def handle(self, *args, **options):
@@ -39,7 +39,7 @@ class Command(BaseCommand):
             raise CommandError("--project-id must be a positive integer.")
 
         base_url = resolve_api_base_url(
-            role="watcher",
+            role="acquisition_agent",
             token=settings.MSCONNECT_AGENT_TOKEN,
             configured_base_url=settings.MSCONNECT_API_BASE_URL,
         )
@@ -139,11 +139,11 @@ class Command(BaseCommand):
     def _heartbeat(client, agent_name, status, candidate_count):
         client.heartbeat(
             name=agent_name,
-            node_type="watcher",
+            node_type="acquisition_agent",
             status=status,
             container_image=settings.MSCONNECT_IMAGE,
             metadata={"mode": "direct-upload", "candidate_count": candidate_count},
             settings={"source": settings.MSCONNECT_UPLOAD_SOURCE_ROOT, "project_id": settings.MSCONNECT_UPLOAD_PROJECT_ID},
             release_version=settings.MSCONNECT_RELEASE_VERSION,
         )
-        write_heartbeat_marker(agent_name=agent_name, role="watcher", status=status, node_type="watcher")
+        write_heartbeat_marker(agent_name=agent_name, role="acquisition_agent", status=status, node_type="acquisition_agent")

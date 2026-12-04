@@ -39,6 +39,7 @@ router.register("sample-manifests", api.SampleManifestViewSet)
 router.register("file-match-exceptions", api.FileMatchExceptionViewSet)
 router.register("acquisition-worklists", api.AcquisitionWorklistViewSet)
 router.register("hye-target-profiles", api.HyeTargetProfileViewSet)
+router.register("qc-standards", api.QcStandardViewSet)
 router.register("reference-assets", api.ReferenceAssetViewSet, basename="reference-asset")
 router.register("analysis-batches", api.AnalysisBatchViewSet, basename="analysis-batch")
 router.register("worklist-entries", api.WorklistEntryViewSet)
@@ -71,6 +72,7 @@ urlpatterns = [
     path("admin/user-access/<int:user_id>/resend-email/", api.AdminUserVerificationView.as_view()),
     path("admin/lab-directory/", api.AdminLabDirectoryView.as_view()),
     path("admin/runtime-settings/", api.AdminRuntimeSettingsView.as_view()),
+    path("admin/storage/", api.AdminStorageView.as_view()),
     path("admin/assistant-credentials/", api.AdminAssistantCredentialsView.as_view()),
     path("admin/agents/", api.AgentProvisioningView.as_view()),
     path("admin/agents/<str:role>/<int:agent_id>/ready/", api.AgentProvisioningReadyView.as_view()),

@@ -21,7 +21,7 @@ from core.models import (
 
 
 class Command(BaseCommand):
-    help = "Verify the tagged operations fixture after watcher and processor agents run."
+    help = "Verify the tagged operations fixture after acquisition agent and processor agents run."
 
     processable_roles = {
         RunFileRole.SAMPLE,
@@ -54,7 +54,7 @@ class Command(BaseCommand):
             )
 
         if not ProcessingNode.objects.filter(last_heartbeat_at__isnull=False).exists():
-            failures.append("no watcher or processor heartbeats were recorded")
+            failures.append("no acquisition-agent or processor heartbeats were recorded")
 
         if failures:
             for failure in failures:
@@ -133,7 +133,7 @@ class Command(BaseCommand):
 
         raw_file = raw_files_by_run.get(run.id)
         if not raw_file:
-            failures.append(f"{project_code}: watcher did not import {entry.expected_filename}")
+            failures.append(f"{project_code}: acquisition agent did not import {entry.expected_filename}")
             return failures
         if raw_file.filename != entry.expected_filename:
             failures.append(f"{project_code}: raw file attached to wrong filename for {entry.expected_filename}")

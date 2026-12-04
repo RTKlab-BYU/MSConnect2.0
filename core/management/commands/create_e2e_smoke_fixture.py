@@ -27,7 +27,7 @@ from core.models import (
 
 
 class Command(BaseCommand):
-    help = "Create a minimal end-to-end smoke fixture for watcher-to-processor validation."
+    help = "Create a minimal end-to-end smoke fixture for acquisition-agent-to-processor validation."
 
     def add_arguments(self, parser):
         parser.add_argument("--code", default="")
@@ -89,7 +89,7 @@ class Command(BaseCommand):
             defaults={
                 "expected_filename": raw_filename,
                 "file_role": RunFileRole.SAMPLE,
-                "metadata": {"watcher_match_key": raw_filename},
+                "metadata": {"acquisition_agent_match_key": raw_filename},
             },
         )
         pipeline, _created = ProcessingPipeline.objects.update_or_create(
@@ -125,7 +125,7 @@ class Command(BaseCommand):
                 "metadata": {
                     "setup_source": "e2e_smoke",
                     "processing_pipeline_id": pipeline.id,
-                    "watcher_matching": "expected_filename",
+                    "acquisition_agent_matching": "expected_filename",
                 },
             },
         )
@@ -136,7 +136,7 @@ class Command(BaseCommand):
                 "run": run,
                 "expected_filename": raw_filename,
                 "file_role": RunFileRole.SAMPLE,
-                "metadata": {"watcher_match_key": raw_filename},
+                "metadata": {"acquisition_agent_match_key": raw_filename},
             },
         )
 

@@ -14,8 +14,8 @@ from core.agents.client import AgentApiClient
 def agent_token_for_role(role: str) -> str:
     if settings.MSCONNECT_AGENT_TOKEN:
         return settings.MSCONNECT_AGENT_TOKEN
-    if role == "watcher":
-        return settings.MSCONNECT_WATCHER_TOKEN
+    if role in {"watcher", "acquisition_agent"}:
+        return settings.MSCONNECT_ACQUISITION_AGENT_TOKEN or settings.MSCONNECT_WATCHER_TOKEN
     if role == "processor":
         return settings.MSCONNECT_PROCESSOR_TOKEN
     return ""
@@ -92,7 +92,7 @@ def run_agent_checks(*, role: str, engine: str = "", write_test: bool = False):
 
 def _settings_check(*, role: str, base_url: str, token: str):
     missing = []
-    if role not in {"watcher", "processor"}:
+    if role not in {"watcher", "acquisition_agent", "processor"}:
         missing.append("role")
     if not base_url:
         missing.append("MSCONNECT_API_BASE_URL")
@@ -141,7 +141,11 @@ def _agent_ping_check(*, base_url: str, token: str, role: str):
         return {"ok": False, "error": "agent token is not configured"}
     try:
         payload = AgentApiClient(base_url=base_url, token=token, timeout=10, retries=1).ping()
-        return {"ok": payload.get("agent_role") == role, "payload": payload}
+        expected_role = "acquisition_agent" if role == "watcher" else role
+        reported_role = payload.get("canonical_agent_role") or payload.get("agent_role")
+        if reported_role == "watcher":
+            reported_role = "acquisition_agent"
+        return {"ok": reported_role == expected_role, "payload": payload}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

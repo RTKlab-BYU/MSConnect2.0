@@ -63,7 +63,7 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--notes",
-            default="Generated from raw file names for watcher matching and upload smoke testing.",
+            default="Generated from raw file names for acquisition-agent matching and upload smoke testing.",
             help="Free-form notes for the worklist.",
         )
         parser.add_argument(
@@ -112,7 +112,7 @@ class Command(BaseCommand):
                         "setup_source": "filename_worklist",
                         "processing_pipeline_id": pipeline.id,
                         "required_engine": "diann",
-                        "watcher_matching": "expected_filename",
+                        "acquisition_agent_matching": "expected_filename",
                     },
                 },
             )
@@ -125,7 +125,7 @@ class Command(BaseCommand):
                 "setup_source": "filename_worklist",
                 "processing_pipeline_id": pipeline.id,
                 "required_engine": "diann",
-                "watcher_matching": "expected_filename",
+                "acquisition_agent_matching": "expected_filename",
                 "filename_count": len(filenames),
             }
             worklist.save(update_fields=["status", "generated_by", "notes", "metadata", "updated_at"])
@@ -267,7 +267,7 @@ class Command(BaseCommand):
             block_label=project.code,
             metadata={
                 "setup_source": "filename_worklist",
-                "watcher_match_key": basename,
+                "acquisition_agent_match_key": basename,
                 "original_filename": filename,
                 "file_role": file_role,
                 "qc_program": qc_program,
@@ -278,6 +278,8 @@ class Command(BaseCommand):
         lower = stem.lower()
         if "prtc" in lower:
             return RunFileRole.PRTC, QcProgram.PRTC
+        if "pq500" in lower:
+            return RunFileRole.PQ500, QcProgram.PQ500
         if "hye" in lower:
             return RunFileRole.HYE, QcProgram.HYE
         if "wash" in lower:

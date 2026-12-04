@@ -487,10 +487,10 @@ class AcquisitionMonitorView(LoginRequiredMixin, ShowcaseScopeMixin, TemplateVie
             | {
                 "entries": entries,
                 "unmatched_raw_files": RawFile.objects.filter(run__isnull=True).order_by("-imported_at"),
-                "watcher": {
+                "acquisition_agent": {
                     "incoming_root": "/data/incoming",
                     "storage_root": "/data/raw",
-                    "mode": "recursive file watcher",
+                    "mode": "recursive acquisition agent",
                     "matching": "expected filename + worklist position",
                 },
             }

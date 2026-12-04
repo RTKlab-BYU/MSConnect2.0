@@ -7,10 +7,10 @@ from core.agents.diagnostics import run_agent_checks
 
 
 class Command(BaseCommand):
-    help = "Check agent networking, auth, and shared storage before running watcher or processor loops."
+    help = "Check agent networking, auth, and shared storage before running acquisition-agent or processor loops."
 
     def add_arguments(self, parser):
-        parser.add_argument("--role", choices=("watcher", "processor"), required=True)
+        parser.add_argument("--role", choices=("acquisition_agent", "watcher", "processor"), required=True)
         parser.add_argument("--engine", default=settings.MSCONNECT_PROCESSOR_ENGINE)
         parser.add_argument("--json", action="store_true")
         parser.add_argument("--write-test", action="store_true")

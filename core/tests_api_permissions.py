@@ -44,6 +44,7 @@ from core.models import (
     ProteinQuant,
     QcProgram,
     RawFile,
+    RawFileArchive,
     RawFileDerivative,
     ReleaseChannel,
     Run,
@@ -90,6 +91,47 @@ class HealthEndpointTests(TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertTrue(data["checks"]["database"]["ok"])
         self.assertTrue(data["checks"]["results_root"]["ok"])
+
+    def test_admin_storage_inventory_reports_mounted_roots_and_archive_data(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            paths = {name: root / name for name in ("incoming", "raw", "results", "media", "archive", "backup")}
+            for path in paths.values():
+                path.mkdir()
+            raw_file = RawFile.objects.create(
+                source_path=str(paths["incoming"] / "unassigned.raw"),
+                storage_path=str(paths["raw"] / "unassigned.raw"),
+                filename="unassigned.raw",
+                size_bytes=128,
+                status="imported",
+            )
+            RawFileArchive.objects.create(
+                raw_file=raw_file,
+                archive_path=str(paths["archive"] / "unassigned.zip"),
+                original_storage_path=raw_file.storage_path,
+                status="failed",
+                error_message="copy target unavailable",
+            )
+            admin = User.objects.create(username="storage-admin", is_staff=True, is_superuser=True)
+            client = APIClient()
+            client.force_authenticate(user=admin)
+            with override_settings(
+                INCOMING_RAW_ROOT=str(paths["incoming"]),
+                RAW_FILE_STORAGE_ROOT=str(paths["raw"]),
+                RESULTS_ROOT=str(paths["results"]),
+                MEDIA_ROOT=str(paths["media"]),
+                MSCONNECT_ARCHIVE_ROOTS=[str(paths["archive"])],
+                MSCONNECT_BACKUP_ROOTS=[str(paths["backup"])],
+            ):
+                response = client.get("/api/admin/storage/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        roles = {item["role"] for item in response.data["storage"]}
+        self.assertEqual(roles, {"incoming", "raw", "results", "media", "archive", "backup"})
+        self.assertTrue(all(item["exists"] for item in response.data["storage"]))
+        self.assertEqual(response.data["files"]["count"], 1)
+        self.assertEqual(response.data["archives"]["counts_by_status"], {"failed": 1})
+        self.assertEqual(response.data["archives"]["results"][0]["project_code"], "Unassigned")
 
 
 class ApiPermissionTests(TestCase):
@@ -256,7 +298,7 @@ class ApiPermissionTests(TestCase):
         self.assertIn('"http://10.55.69.67:8083/api"', setup_script)
         self.assertNotIn("MSCONNECT_ACQUISITION_SOURCE_ROOT", setup_script)
         self.assertNotIn("MSCONNECT_ALLOWED_SOURCE_ROOTS", setup_script)
-        self.assertIn("watcher-read-probe.txt", setup_script)
+        self.assertIn("acquisition-agent-read-probe.txt", setup_script)
         token = created.data["token"]
         agent = AcquisitionAgent.objects.get(name="watcher-computer-test")
         self.assertEqual(agent.agent_token_hash, hash_agent_token(token))
@@ -268,12 +310,14 @@ class ApiPermissionTests(TestCase):
         first_ping = machine_client.get("/api/agents/ping/")
         self.assertEqual(first_ping.status_code, 200, first_ping.data)
         self.assertEqual(first_ping.data["agent_role"], "watcher")
-        ready = admin_client.post(f"/api/admin/agents/watcher/{agent.id}/ready/", {}, format="json")
+        self.assertEqual(first_ping.data["canonical_agent_role"], "acquisition_agent")
+        ready = admin_client.post(f"/api/admin/agents/acquisition_agent/{agent.id}/ready/", {}, format="json")
         self.assertEqual(ready.status_code, 200, ready.data)
         self.assertTrue(AcquisitionAgent.objects.get(pk=agent.id).active)
         ping = machine_client.get("/api/agents/ping/")
         self.assertEqual(ping.status_code, 200, ping.data)
         self.assertEqual(ping.data["agent_role"], "watcher")
+        self.assertEqual(ping.data["canonical_agent_role"], "acquisition_agent")
 
     def test_current_user_allows_accounts_without_email(self):
         self.client.force_authenticate(user=self.admin)
@@ -1219,8 +1263,8 @@ class ApiPermissionTests(TestCase):
                 )
                 pipeline = ProcessingPipeline.objects.create(name="DIA-NN", version="1.0", container_image="diann")
                 ProcessingNode.objects.create(
-                    name="watcher-1",
-                    node_type="watcher",
+                    name="acquisition-agent-1",
+                    node_type="acquisition_agent",
                     status="idle",
                     last_heartbeat_at=timezone.now() - timedelta(seconds=120),
                 )
@@ -1718,6 +1762,28 @@ class ApiPermissionTests(TestCase):
         self.assertEqual(response.data["experimental_tags"]["matrices"], True)
         self.assertIn("--qvalue", response.data["options"])
 
+    def test_diann_settings_are_saved_per_project_sample_type(self):
+        self.client.force_authenticate(user=self.researcher)
+        experiment = Experiment.objects.create(project=self.project_a, name="Preset", created_by=self.researcher)
+        worklist = AcquisitionWorklist.objects.create(experiment=experiment, name="Preset worklist", metadata={})
+        pipeline = ProcessingPipeline.objects.create(
+            name="DIA-NN", version="2.7.0",
+            parameters={"adapter": "diann", "required_engine": "diann", "settings": {"q_value": 0.005}},
+        )
+        worklist.metadata = {"processing_pipeline_id": pipeline.id, "processing_plan": pipeline.parameters}
+        worklist.save(update_fields=["metadata", "updated_at"])
+
+        response = self.client.patch(
+            f"/api/projects/{self.project_a.id}/diann-settings/?experiment={experiment.id}",
+            {"sample_type": "qc_hye", "settings": {"q_value": 0.01, "matrices": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        pipeline.refresh_from_db()
+        self.assertEqual(pipeline.parameters["diann_sample_type_presets"]["qc_hye"]["tags"]["experimental"]["q_value"], 0.01)
+        self.assertNotIn("real_sample", pipeline.parameters["diann_sample_type_presets"])
+
     def test_direct_upload_session_issues_signed_urls_and_records_completion(self):
         self.client.force_authenticate(user=self.researcher)
 
@@ -2167,13 +2233,14 @@ class AgentApiTests(TestCase):
         self.assertEqual(watcher_response.status_code, 200)
         self.assertEqual(watcher_response.data["status"], "ok")
         self.assertEqual(watcher_response.data["agent_role"], "watcher")
+        self.assertEqual(watcher_response.data["canonical_agent_role"], "acquisition_agent")
         self.assertEqual(processor_response.status_code, 200)
         self.assertEqual(processor_response.data["agent_role"], "processor")
 
     def test_admin_rollout_sets_desired_release_and_upgrade_control(self):
         admin = User.objects.create_user(username="release-admin", password="password123")
         UserProfile.objects.create(user=admin, global_role=UserRole.ADMIN)
-        node = ProcessingNode.objects.create(name="watcher-release", node_type="watcher", status="idle")
+        node = ProcessingNode.objects.create(name="acquisition-agent-release", node_type="acquisition_agent", status="idle")
         release = DeploymentRelease.objects.create(
             version="2026.09.0", channel="staging", image="registry.example/msconnect:2026.09.0"
         )
@@ -2784,10 +2851,13 @@ class AgentApiTests(TestCase):
 
         self.assertEqual(import_response.status_code, 201)
         raw_file = RawFile.objects.get(checksum_sha256=checksum)
-        job = ProcessingJob.objects.get(raw_file=raw_file)
+        base_job = ProcessingJob.objects.get(raw_file=raw_file, pipeline=default_pipeline)
+        job = ProcessingJob.objects.get(raw_file=raw_file, pipeline=skyline_pipeline)
         self.assertEqual(raw_file.file_role, RunFileRole.PRTC)
         self.assertEqual(job.pipeline, skyline_pipeline)
-        self.assertEqual(job.metadata["routing"], "prtc_skyline")
+        self.assertEqual(job.metadata["routing"], "qc_standard_downstream")
+        self.assertEqual(job.metadata["qc_standard_adapter"], "skyline_prtc")
+        self.assertEqual(job.metadata["depends_on_job_ids"], [base_job.id])
         self.assertEqual(job.metadata["required_engine"], "skyline")
 
     def test_watcher_failure_endpoint_increments_seen_count(self):
