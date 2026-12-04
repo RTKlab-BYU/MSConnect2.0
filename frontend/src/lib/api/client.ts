@@ -66,7 +66,7 @@ export async function downloadResource(path: string): Promise<Blob> {
   const response = await fetch(`${API_BASE}${path}`, {
     credentials: "same-origin",
     headers: {
-      Accept: "text/csv, application/octet-stream",
+      Accept: "*/*",
       "X-CSRFToken": csrfToken(),
     },
   });

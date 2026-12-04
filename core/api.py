@@ -26,7 +26,7 @@ from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Prefetch, Q, Sum
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
@@ -6314,6 +6314,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     "sample": SampleSerializer(run.sample).data,
                     "worklist_entry_id": entry.id if entry else None,
                     "worklist_name": entry.worklist.name if entry else "",
+                    "worklist_entry_metadata": entry.metadata if entry else {},
                     "raw_file": RawFileSerializer(latest_raw).data if latest_raw else None,
                     "raw_file_count": len(raw_files),
                     "processing_job": ProcessingJobSerializer(latest_job).data if latest_job else None,
@@ -6427,6 +6428,38 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             payload={"pipeline_id": pipeline.id, "experimental_tags": merged["tags"]["experimental"]},
         )
         return Response(self._build_diann_preflight(project, experiment=experiment))
+
+    @action(detail=True, methods=["post"], url_path="reanalyze-run")
+    def reanalyze_run(self, request, pk=None):
+        project = self.get_object()
+        run_id = _int_or_none(request.data.get("run_id"))
+        run = Run.objects.filter(pk=run_id, sample__experiment__project=project).select_related("sample").first()
+        if not run:
+            raise ValidationError({"run_id": "Choose a run in this project."})
+        raw_file = run.raw_files.order_by("-imported_at", "-id").first()
+        if not raw_file:
+            raise ValidationError({"run_id": "This run has no imported raw file to reanalyze."})
+        entry = WorklistEntry.objects.filter(run=run).select_related("worklist").order_by("-worklist__updated_at", "-id").first()
+        pipeline_id = (entry.worklist.metadata or {}).get("processing_pipeline_id") if entry else None
+        pipeline = ProcessingPipeline.objects.filter(pk=pipeline_id).first() if pipeline_id else None
+        if not pipeline:
+            raise ValidationError({"run_id": "This run's worklist has no DIA-NN processing pipeline."})
+        validation_errors = validate_diann_pipeline_settings(pipeline.parameters or {}, allow_performance_tags=True)
+        if validation_errors:
+            raise ValidationError({"diann_settings": validation_errors})
+        job = ProcessingJob.objects.create(
+            run=run,
+            raw_file=raw_file,
+            pipeline=pipeline,
+            status=ProcessingStatus.QUEUED,
+            metadata={
+                "queued_by": "project_reanalysis",
+                "reanalyze_run": True,
+                "worklist_entry_id": entry.id if entry else None,
+                "required_engine": _required_engine_for_pipeline(pipeline),
+            },
+        )
+        return Response(ProcessingJobSerializer(job).data, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=["post"], url_path="reanalyze")
     def reanalyze(self, request, pk=None):
@@ -8371,7 +8404,7 @@ class AcquisitionWorklistViewSet(AuthenticatedModelViewSet):
         export_type = str(request.query_params.get("export_format") or "ms").strip().lower()
         content = _worklist_export_csv(worklist, export_type)
         filename = f"{worklist.name.replace(' ', '_')}_{export_type.upper()}.csv"
-        response = Response(content, content_type="text/csv; charset=utf-8", status=status.HTTP_200_OK)
+        response = HttpResponse(content, content_type="text/csv; charset=utf-8", status=status.HTTP_200_OK)
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         response["X-Worklist-Revision"] = str(worklist.revision)
         response["X-Worklist-Frozen"] = "true" if worklist.frozen_at else "false"

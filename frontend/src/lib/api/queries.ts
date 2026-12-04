@@ -467,6 +467,10 @@ export function reanalyzeProject(
   return postResource<AnalysisBatch[]>(`/projects/${projectId}/reanalyze/`, payload);
 }
 
+export function reanalyzeProjectRun(projectId: number, runId: number): Promise<ProcessingJob> {
+  return postResource<ProcessingJob>(`/projects/${projectId}/reanalyze-run/`, { run_id: runId });
+}
+
 export function fetchAnalysisBatches(projectId: number): Promise<Paginated<AnalysisBatch>> {
   return paginatedResource<AnalysisBatch>("/analysis-batches/", {
     project: projectId,

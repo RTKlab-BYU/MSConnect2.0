@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { BarChart3, BrainCircuit, CheckCircle2, Copy, Download, FileUp, FolderKanban, RefreshCw, Save, Settings2, UsersRound } from "lucide-react";
+import { BarChart3, BrainCircuit, CheckCircle2, Copy, Download, FileUp, FolderKanban, MessageCircle, RefreshCw, Save, Settings2, UsersRound, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -31,6 +31,7 @@ import {
   shareProjectWithUser,
   removeProjectMember,
   fetchAcquisitionRoutes,
+  fetchAcquisitionAgents,
   fetchProjectDiannPreflight,
   fetchFindingsWorkspace,
   fetchQcStandards,
@@ -45,6 +46,7 @@ import {
   queueProjectReadyRuns,
   rerunLatestDiannBatch,
   reanalyzeProject,
+  reanalyzeProjectRun,
   fetchAnalysisBatches,
   updateProjectDiannSettings,
   resolveFileMatchException,
@@ -92,14 +94,34 @@ type EditDraft = {
   notes: string;
 };
 
+const defaultDiannSettings = {
+  report: "diann-report.parquet",
+  q_value: 0.005,
+  matrices: true,
+  individual_reports: false,
+  individual_mass_acc: true,
+  individual_windows: true,
+  generate_speclib: false,
+  fasta_search: false,
+  mass_acc: 15,
+  mass_acc_ms1: 10,
+};
+
+function parseSettings(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
 const lifecycleSections = [
   ["overview", "Overview"],
   ["worklists", "Worklists"],
   ["acquisition", "Acquisition"],
   ["processing", "Processing"],
   ["qc", "QC"],
-  ["analysis", "Analysis"],
-  ["assistant", "Assistant"],
 ] as const;
 
 export default function ProjectWorkspacePage() {
@@ -130,14 +152,22 @@ export default function ProjectWorkspacePage() {
   const [worklistDownloadError, setWorklistDownloadError] = useState("");
   const [analysisExecutor, setAnalysisExecutor] = useState<"local" | "slurm">("local");
   const [analysisOrganism, setAnalysisOrganism] = useState("metadata");
+  const [presetExperimentId, setPresetExperimentId] = useState(isExperimentRoute ? String(experimentId) : "");
   const [speclibMode, setSpeclibMode] = useState<"reuse" | "rebuild" | "custom">("reuse");
   const [speclibPath, setSpeclibPath] = useState("");
-  const [advancedSettings, setAdvancedSettings] = useState('{\n  "report": "diann-report.parquet",\n  "q_value": 0.005,\n  "matrices": true,\n  "individual_reports": false,\n  "individual_mass_acc": true,\n  "individual_windows": true,\n  "generate_speclib": false,\n  "fasta_search": false,\n  "out_library": ""\n}');
+  const [reanalyzeMode, setReanalyzeMode] = useState<"run" | "batch">("batch");
+  const [reanalyzeRunId, setReanalyzeRunId] = useState("");
+  const [advancedSettings, setAdvancedSettings] = useState(JSON.stringify(defaultDiannSettings, null, 2));
   const [presetSampleType, setPresetSampleType] = useState("real_sample");
+  const [selectedWellType, setSelectedWellType] = useState("");
+  const [wellTypeMappings, setWellTypeMappings] = useState<Record<string, string>>({});
   const [presetEdited, setPresetEdited] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [selectedAcquisitionAgentId, setSelectedAcquisitionAgentId] = useState("");
   const statusParams = isExperimentRoute ? { experiment: experimentId } : undefined;
+  const presetExperimentParams = isExperimentRoute ? statusParams : presetExperimentId ? { experiment: Number(presetExperimentId) } : undefined;
   const statusQueryKey = queryKeys.projectResearcherStatus(projectId, statusParams);
-  const preflightQueryKey = queryKeys.projectDiannPreflight(projectId, statusParams);
+  const preflightQueryKey = queryKeys.projectDiannPreflight(projectId, presetExperimentParams);
 
   const statusQuery = useQuery({
     queryKey: statusQueryKey,
@@ -163,7 +193,7 @@ export default function ProjectWorkspacePage() {
   });
   const preflightQuery = useQuery({
     queryKey: preflightQueryKey,
-    queryFn: () => fetchProjectDiannPreflight(projectId, statusParams),
+    queryFn: () => fetchProjectDiannPreflight(projectId, presetExperimentParams),
     enabled: Number.isFinite(projectId) && (activeSection === "acquisition" || activeSection === "worklists" || activeSection === "analysis"),
     refetchInterval: 60_000,
   });
@@ -182,6 +212,12 @@ export default function ProjectWorkspacePage() {
     queryFn: () => fetchAcquisitionRoutes({ project: projectId, page: 1, page_size: 100 }),
     enabled: Number.isFinite(projectId) && activeSection === "acquisition",
     refetchInterval: 5_000,
+  });
+  const acquisitionAgentsQuery = useQuery({
+    queryKey: queryKeys.acquisitionAgents({ page: 1, page_size: 100, active: "true" }),
+    queryFn: () => fetchAcquisitionAgents({ page: 1, page_size: 100, active: "true" }),
+    enabled: Number.isFinite(projectId) && activeSection === "acquisition",
+    refetchInterval: 15_000,
   });
   const processingJobsQuery = useQuery({
     queryKey: queryKeys.projectProcessingJobs(projectId),
@@ -209,10 +245,13 @@ export default function ProjectWorkspacePage() {
   const isOperator = isOperatorRole(currentUserQuery.data?.global_role);
   const canManageSharing = Boolean(project && (project.owner === currentUserQuery.data?.id || currentUserQuery.data?.global_role === "admin"));
   const experiment = experimentQuery.data ?? data?.experiment ?? null;
-  const experiments = experimentsQuery.data?.results ?? [];
+  const experiments = useMemo(() => experimentsQuery.data?.results ?? [], [experimentsQuery.data?.results]);
   const runs = useMemo(() => data?.runs ?? [], [data?.runs]);
   const visibleRuns = runs.slice((runPage - 1) * 50, runPage * 50);
   const worklists = worklistsQuery.data?.results ?? [];
+  const acquisitionRoutes = acquisitionAgentRoutesQuery.data?.results ?? [];
+  const selectedAcquisitionRoute = acquisitionRoutes.find((route) => String(route.id) === selectedAcquisitionAgentId);
+  const selectedAcquisitionAgent = acquisitionAgentsQuery.data?.results.find((agent) => String(agent.id) === String(selectedAcquisitionRoute?.agent));
   const qcStandards = qcStandardsQuery.data?.results ?? [];
   const selectedRun = runs.find((row) => row.run.id === selectedRunId) ?? runs[0];
   const readyToProcess = runs.filter((row) => row.raw_file && !row.processing_job);
@@ -220,12 +259,32 @@ export default function ProjectWorkspacePage() {
   const selectedReadyRows = selectedRows.filter((row) => row.raw_file && !row.processing_job);
   const allSelected = Boolean(runs.length) && selectedRunIds.length === runs.length;
   const worklistTagError = useMemo(() => validateWorklistTags(msWorklistRows), [msWorklistRows]);
+  const detectedWellTypes = useMemo(() => Array.from(new Set(runs.flatMap(({ sample, worklist_entry_metadata }) => {
+    const metadata = { ...(sample.metadata ?? {}), ...(worklist_entry_metadata ?? {}) };
+    return [metadata.well_type, metadata.vendor_sample_type, metadata.generator_condition_type, metadata.sample_type, metadata.sample_type_name]
+      .map((value) => String(value ?? "").trim())
+      .filter(Boolean);
+  }))).sort((a, b) => a.localeCompare(b)), [runs]);
+  const diannSettingsForm = parseSettings(advancedSettings);
+
+  useEffect(() => {
+    if (!selectedWellType && detectedWellTypes.length) setSelectedWellType(detectedWellTypes[0]);
+    setWellTypeMappings((current) => Object.fromEntries(detectedWellTypes.map((wellType) => [
+      wellType,
+      current[wellType] ?? (/blank/i.test(wellType) ? "blank" : /hye|qc|control/i.test(wellType) ? "qc_hye" : /library/i.test(wellType) ? "library" : "real_sample"),
+    ])));
+  }, [detectedWellTypes, selectedWellType]);
 
   useEffect(() => {
     setRunPage(1);
     setSelectedRunIds([]);
     setSelectedRunId(null);
   }, [projectId, experimentId]);
+  useEffect(() => {
+    if (!isExperimentRoute && !presetExperimentId && experiments.length === 1) {
+      setPresetExperimentId(String(experiments[0].id));
+    }
+  }, [experiments, isExperimentRoute, presetExperimentId]);
   const latestDiannJob = useMemo(
     () =>
       (processingJobsQuery.data?.results ?? []).find(
@@ -262,6 +321,11 @@ export default function ProjectWorkspacePage() {
     } finally {
       setWorklistDownload(null);
     }
+  }
+
+  function updateDiannSetting(key: string, value: unknown) {
+    setAdvancedSettings(JSON.stringify({ ...parseSettings(advancedSettings), [key]: value }, null, 2));
+    setPresetEdited(true);
   }
 
   const importMutation = useMutation({
@@ -313,10 +377,11 @@ export default function ProjectWorkspacePage() {
   });
   const savePresetMutation = useMutation({
     mutationFn: () => {
-      if (!isExperimentRoute) throw new Error("Open an experiment to save its DIA-NN presets.");
+      const targetExperiment = isExperimentRoute ? experimentId : Number(presetExperimentId);
+      if (!targetExperiment) throw new Error("Choose an experiment with a processing worklist to save its DIA-NN presets.");
       const parsed: unknown = JSON.parse(advancedSettings || "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("DIA-NN settings must be a JSON object.");
-      return updateProjectDiannSettings(projectId, experimentId, parsed as Record<string, unknown>, presetSampleType);
+      return updateProjectDiannSettings(projectId, targetExperiment, parsed as Record<string, unknown>, presetSampleType);
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: preflightQueryKey });
@@ -354,6 +419,16 @@ export default function ProjectWorkspacePage() {
         queryClient.invalidateQueries({ queryKey: queryKeys.analysisBatches(projectId) }),
       ]);
       setRerunNotice(`Queued ${batches.length} experiment analysis batch${batches.length === 1 ? "" : "es"} on ${analysisExecutor === "slurm" ? "BYU Slurm" : "local processors"}.`);
+    },
+  });
+  const reanalyzeRunMutation = useMutation({
+    mutationFn: () => reanalyzeProjectRun(projectId, Number(reanalyzeRunId)),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: statusQueryKey }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projectProcessingJobs(projectId) }),
+      ]);
+      setRerunNotice("Queued the selected run for DIA-NN reanalysis.");
     },
   });
   const editMutation = useMutation({
@@ -495,6 +570,10 @@ export default function ProjectWorkspacePage() {
                 <Link to={`/projects/${projectId}/overview`}>Project overview</Link>
               </Button>
             ) : null}
+            <Button type="button" variant={assistantOpen ? "secondary" : "ghost"} className="ml-auto" aria-expanded={assistantOpen} onClick={() => setAssistantOpen((open) => !open)}>
+              {assistantOpen ? <X className="h-4 w-4" /> : <MessageCircle className="h-4 w-4" />}
+              {assistantOpen ? "Close assistant" : "Ask assistant"}
+            </Button>
             {activeSection === "worklists" ? <>
             {canManageSharing ? <Button asChild variant="secondary"><Link to={`/worklist-generator?project=${projectId}${isExperimentRoute ? `&experiment=${experimentId}` : ""}`}>Generate worklist</Link></Button> : null}
             {canManageSharing ? <Dialog open={worklistOpen} onOpenChange={setWorklistOpen}>
@@ -574,29 +653,34 @@ export default function ProjectWorkspacePage() {
           <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "worklists")} label="Acquisition schedule" complete={runs.some((row) => row.worklist_entry_id)} detail={runs.some((row) => row.worklist_entry_id) ? "Schedule available" : "No schedule linked"} />
           <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "acquisition")} label="Running / acquired" complete={runs.some((row) => ["acquired", "imported", "processed"].includes(row.run.status))} detail={`${runs.filter((row) => ["acquired", "imported", "processed"].includes(row.run.status)).length} of ${runs.length} runs acquired`} />
         </LifecycleStage>
-        <LifecycleStage title="Analysis" number="03" description="Processing, quality control, and interpretation">
-          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "processing")} label="DIA-NN processing" complete={runs.some((row) => Boolean(row.processing_job))} detail={`${runs.filter((row) => Boolean(row.processing_job)).length} runs with processing jobs`} />
-          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "qc")} label="QC review" complete={runs.some((row) => row.raw_file)} detail={`${runs.filter((row) => row.raw_file).length} raw files available for QC`} />
-          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "analysis")} label="Findings" complete={Boolean(findingsQuery.data)} detail={findingsQuery.data ? "Findings workspace ready" : "Open analysis workspace"} />
-        </LifecycleStage>
-        <LifecycleStage title="Publish" number="04" description="Prepare outputs for sharing">
-          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "analysis")} label="Figures" complete={false} detail="Review and prepare project figures" />
-          <LifecycleLink to={workspaceSectionPath(projectId, isExperimentRoute ? experimentId : null, "analysis")} label="Findings summary" complete={Boolean(findingsQuery.data)} detail={findingsQuery.data ? "Findings workspace ready" : "Add and review findings"} />
-          <LifecycleItem label="Publish to PRIDE" complete={false} detail="Planned integration" />
-          <Button variant="secondary" size="sm" disabled className="mt-1 w-full">PRIDE publishing coming later</Button>
-        </LifecycleStage>
       </section>
       </> : null}
 
       {activeSection === "acquisition" ? <>
       <Card>
-        <CardHeader><CardTitle>Live acquisition agents</CardTitle><CardDescription>Only acquisition routes attached to this project are shown. Updates every five seconds.</CardDescription></CardHeader>
-        <CardContent className="grid gap-2">
-          {(acquisitionAgentRoutesQuery.data?.results ?? []).map((route) => <div key={route.id} className="grid min-w-0 gap-2 rounded-md bg-muted p-3 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-center">
+        <CardHeader>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div><CardTitle>Live acquisition agents</CardTitle><CardDescription>Choose a project agent and review its latest LC setup validation. Status updates every five seconds.</CardDescription></div>
+            <Button type="button" variant="secondary" disabled={!selectedAcquisitionAgentId || acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching} onClick={() => { void acquisitionAgentRoutesQuery.refetch(); void acquisitionAgentsQuery.refetch(); }}>
+              <RefreshCw className="h-4 w-4" />{acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching ? "Checking…" : "Refresh LC setup"}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="grid min-w-0 gap-3">
+          <label className="grid max-w-xl gap-1 text-sm font-medium">Acquisition agent
+            <Select value={selectedAcquisitionAgentId} onValueChange={setSelectedAcquisitionAgentId}>
+              <SelectTrigger aria-label="Choose acquisition agent"><SelectValue placeholder="Choose an agent assigned to this project" /></SelectTrigger>
+              <SelectContent>
+                {(acquisitionAgentRoutesQuery.data?.results ?? []).map((route) => <SelectItem key={route.id} value={String(route.id)}>{route.agent_name} · {route.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </label>
+          {acquisitionRoutes.filter((route) => !selectedAcquisitionAgentId || String(route.id) === selectedAcquisitionAgentId).map((route) => <div key={route.id} className="grid min-w-0 gap-2 rounded-md bg-muted p-3 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-center">
             <div className="min-w-0"><div className="break-words font-semibold">{route.agent_name} · {route.name}</div><div className="mt-1 break-all text-xs text-muted-foreground">{route.source_prefix || "Project root"} → {route.spool_folder || "Spool root"} · {route.mode}</div><div className="mt-1 text-xs text-muted-foreground">Last agent check-in: {route.agent_last_seen_at ? formatDate(route.agent_last_seen_at) : "Never"}</div></div>
             <StatusBadge status={route.agent_status === "online" ? "complete" : route.agent_status === "stale" ? "warning" : "failed"} />
             <StatusBadge status={route.status} />
           </div>)}
+          {selectedAcquisitionAgentId ? <div className="grid gap-1 rounded-md border p-3 text-xs" role="status"><span className="font-semibold">LC setup check</span><span className="text-muted-foreground">{acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching ? "Refreshing agent and route status…" : selectedAcquisitionRoute?.agent_status === "online" ? "Agent is online. Review the configured route and its latest local validation below." : "Agent is offline or has not checked in. Check the acquisition PC and LC spool configuration."}</span><span className="break-words text-muted-foreground">Latest local validation: {selectedAcquisitionAgent?.last_validation && Object.keys(selectedAcquisitionAgent.last_validation).length ? JSON.stringify(selectedAcquisitionAgent.last_validation) : "No validation report recorded yet."}</span></div> : null}
           {!acquisitionAgentRoutesQuery.data?.results.length ? <div className="border border-dashed p-4 text-sm text-muted-foreground">{acquisitionAgentRoutesQuery.isLoading ? "Loading project acquisition routes…" : "No acquisition routes are assigned to this project yet."}</div> : null}
           {acquisitionAgentRoutesQuery.isError ? <div role="alert" className="text-sm text-destructive">Could not load project acquisition routes: {acquisitionAgentRoutesQuery.error.message}</div> : null}
         </CardContent>
@@ -623,7 +707,7 @@ export default function ProjectWorkspacePage() {
           </div>
           <details className="rounded-md border px-3 py-2">
             <summary className="cursor-pointer text-sm font-semibold">DIA-NN configuration and validation details</summary>
-            <div className="mt-3 grid gap-4 xl:grid-cols-[1fr_360px]">
+            <div className="mt-3 grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(220px,320px)]">
           <div className="grid gap-3">
             <div className="grid gap-2 md:grid-cols-2">
               <div className="rounded-md bg-muted p-3">
@@ -650,7 +734,7 @@ export default function ProjectWorkspacePage() {
                 </div>
                 <StatusBadge status={preflightQuery.data?.is_valid ? "complete" : "warning"} />
               </div>
-              <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs text-slate-100">
+              <pre className="mt-3 max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-4 text-xs text-slate-100">
                 <code>{JSON.stringify(preflightQuery.data?.settings ?? {}, null, 2)}</code>
               </pre>
             </div>
@@ -658,13 +742,13 @@ export default function ProjectWorkspacePage() {
           <div className="grid gap-3">
             <div className="rounded-md bg-muted p-3">
               <div className="text-xs font-bold uppercase text-muted-foreground">Performance tags</div>
-              <pre className="mt-2 overflow-auto rounded-lg bg-background p-3 text-xs">
+              <pre className="mt-2 max-w-full overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-3 text-xs">
                 <code>{JSON.stringify(preflightQuery.data?.performance_tags ?? {}, null, 2)}</code>
               </pre>
             </div>
             <div className="rounded-md bg-muted p-3">
               <div className="text-xs font-bold uppercase text-muted-foreground">Experimental tags</div>
-              <pre className="mt-2 overflow-auto rounded-lg bg-background p-3 text-xs">
+              <pre className="mt-2 max-w-full overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-3 text-xs">
                 <code>{JSON.stringify(preflightQuery.data?.experimental_tags ?? {}, null, 2)}</code>
               </pre>
             </div>
@@ -728,6 +812,30 @@ export default function ProjectWorkspacePage() {
           </div>
         </CardHeader>
         <CardContent className="grid gap-2">
+          <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-[minmax(180px,220px)_minmax(220px,1fr)_auto] sm:items-end">
+            <label className="grid gap-1 text-sm font-medium">Reanalysis target
+              <Select value={reanalyzeMode} onValueChange={(value) => setReanalyzeMode(value as "run" | "batch")}>
+                <SelectTrigger aria-label="Reanalysis target"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="run">Specific run</SelectItem><SelectItem value="batch">Experiment / project batch</SelectItem></SelectContent>
+              </Select>
+            </label>
+            {reanalyzeMode === "run" ? <label className="grid gap-1 text-sm font-medium">Run with raw file
+              <Select value={reanalyzeRunId} onValueChange={setReanalyzeRunId}>
+                <SelectTrigger aria-label="Run to reanalyze"><SelectValue placeholder="Choose a run" /></SelectTrigger><SelectContent>
+                  {runs.filter((row) => row.raw_file).map((row) => <SelectItem key={row.run.id} value={String(row.run.id)}>{row.run.run_name} · {row.raw_file?.filename}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </label> : <div className="text-sm text-muted-foreground">Reanalyze all eligible sample runs{isExperimentRoute ? ` in ${experiment?.name ?? "this experiment"}` : " across this project"} and rebuild the batch outputs.</div>}
+            <Button
+              disabled={!isOperator || (reanalyzeMode === "run" ? !reanalyzeRunId || reanalyzeRunMutation.isPending : reanalyzeMutation.isPending)}
+              onClick={() => reanalyzeMode === "run" ? reanalyzeRunMutation.mutate() : reanalyzeMutation.mutate()}
+            >
+              <RefreshCw className="h-4 w-4" />
+              {reanalyzeMode === "run" ? (reanalyzeRunMutation.isPending ? "Queueing run…" : "Reanalyze run") : (reanalyzeMutation.isPending ? "Queueing batch…" : "Reanalyze batch")}
+            </Button>
+          </div>
+          {rerunNotice ? <div role="status" className="rounded-md bg-success/10 px-3 py-2 text-sm text-success">{rerunNotice}</div> : null}
+          {reanalyzeRunMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{reanalyzeRunMutation.error.message}</div> : null}
+          {reanalyzeMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{reanalyzeMutation.error.message}</div> : null}
           {(processingJobsQuery.data?.results ?? []).map((job) => (
             <div key={job.id} className="grid gap-2 rounded-md border p-3 md:grid-cols-[minmax(0,1fr)_130px_160px_150px] md:items-center">
               <div className="min-w-0"><div className="truncate font-medium">{job.run_name || job.raw_file_filename}</div><Link className="block truncate text-xs text-primary underline decoration-dotted underline-offset-4" to={`/projects/${projectId}/samples/${job.sample_id}`}>{job.pipeline_name} {job.pipeline_version} · {job.raw_file_filename}</Link></div>
@@ -879,11 +987,9 @@ export default function ProjectWorkspacePage() {
       </section>
       </> : null}
 
-      {activeSection === "assistant" ? <>
-      <section id="assistant" className="scroll-mt-36">
-        <ProjectAssistantPanel projectId={projectId} />
-      </section>
-      </> : null}
+      {assistantOpen ? <aside className="fixed inset-y-16 right-3 z-40 flex w-[min(420px,calc(100vw-1.5rem))] flex-col shadow-xl" aria-label="Project assistant chat">
+        <ProjectAssistantPanel projectId={projectId} compact />
+      </aside> : null}
 
       {activeSection === "worklists" ? <>
       {rerunNotice ? <div className="rounded-md bg-success/10 px-4 py-3 text-sm text-success">{rerunNotice}</div> : null}
@@ -924,10 +1030,85 @@ export default function ProjectWorkspacePage() {
         </CardContent>
       </Card>
       <Card>
-        <CardHeader><CardTitle>DIA-NN setup review</CardTitle><CardDescription>Check organism, reference availability, and sample-type presets before analysis. This review is advisory; acquisition and worklist use can continue.</CardDescription></CardHeader>
-        <CardContent className="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <div className="grid gap-1"><span>Organisms: {(preflightQuery.data?.organisms ?? []).join(" + ") || "Not set"}</span><span className="text-muted-foreground">DIA-NN {preflightQuery.data?.diann_version || "version not configured"} · {preflightQuery.data?.is_valid ? "preflight valid" : "settings may need review"}</span></div>
-          <Button asChild variant="secondary"><Link to={`/projects/${projectId}/${isExperimentRoute ? `experiments/${experimentId}/` : ""}analysis`}>Review DIA-NN presets</Link></Button>
+        <CardHeader>
+          <CardTitle>DIA-NN presets</CardTitle>
+          <CardDescription>Metadata is read from the imported worklist first. Assign each detected well type to a preset, adjust settings with the controls, and save the preset here.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid min-w-0 gap-4">
+          <div className="grid gap-3 rounded-md bg-muted p-3 md:grid-cols-2">
+            <div className="grid gap-1 text-sm"><span className="font-medium">Metadata and engine</span><span>Organisms: {(preflightQuery.data?.organisms ?? []).join(" + ") || "Not set"}</span><span className="text-muted-foreground">DIA-NN {preflightQuery.data?.diann_version || "version not configured"} · {preflightQuery.data?.is_valid ? "preflight valid" : "settings may need review"}</span></div>
+            <div className="grid gap-1 text-sm"><span className="font-medium">Detected well types</span><span className="text-muted-foreground">{detectedWellTypes.length ? detectedWellTypes.join(" · ") : "No worklist well type metadata found yet. Import a worklist to populate this list."}</span></div>
+          </div>
+          {detectedWellTypes.length ? <div className="grid gap-2">
+            <h3 className="text-sm font-semibold">Assign preset by well type</h3>
+            {detectedWellTypes.map((wellType) => <div key={wellType} className="grid min-w-0 items-center gap-2 rounded-md border p-2 sm:grid-cols-[minmax(0,1fr)_minmax(180px,260px)]">
+              <span className="break-words text-sm">{wellType}</span>
+              <Select value={wellTypeMappings[wellType] ?? "real_sample"} onValueChange={(value) => setWellTypeMappings((current) => ({ ...current, [wellType]: value }))}>
+                <SelectTrigger aria-label={`DIA-NN preset for ${wellType}`}><SelectValue /></SelectTrigger><SelectContent>
+                  <SelectItem value="real_sample">Real samples</SelectItem><SelectItem value="qc_hye">QC / HYE</SelectItem><SelectItem value="blank">Blanks</SelectItem><SelectItem value="library">Library runs</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>)}
+          </div> : null}
+          <div className="grid min-w-0 gap-4 rounded-md border p-3">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {!isExperimentRoute ? <label className="grid gap-1 text-sm font-medium">Experiment preset belongs to
+                <Select value={presetExperimentId} onValueChange={(value) => setPresetExperimentId(value)}>
+                  <SelectTrigger aria-label="Experiment for DIA-NN preset"><SelectValue placeholder="Choose experiment" /></SelectTrigger><SelectContent>
+                    {experiments.map((item) => <SelectItem key={item.id} value={String(item.id)}>{item.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </label> : null}
+              <label className="grid gap-1 text-sm font-medium">Edit settings for
+                <Select value={selectedWellType || presetSampleType} onValueChange={(value) => {
+                  if (wellTypeMappings[value]) {
+                    setSelectedWellType(value);
+                    setPresetSampleType(wellTypeMappings[value]);
+                  } else {
+                    setPresetSampleType(value);
+                  }
+                  setPresetEdited(false);
+                  const type = wellTypeMappings[value] ?? value;
+                  const saved = preflightQuery.data?.sample_type_presets?.[type];
+                  setAdvancedSettings(JSON.stringify(saved ?? defaultDiannSettings, null, 2));
+                }}>
+                  <SelectTrigger aria-label="Well type or preset to edit"><SelectValue /></SelectTrigger><SelectContent>
+                    {detectedWellTypes.map((wellType) => <SelectItem key={wellType} value={wellType}>Well type · {wellType}</SelectItem>)}
+                    <SelectItem value="real_sample">Real samples</SelectItem><SelectItem value="qc_hye">QC / HYE</SelectItem><SelectItem value="blank">Blanks</SelectItem><SelectItem value="library">Library runs</SelectItem>
+                  </SelectContent>
+                </Select>
+              </label>
+              <label className="grid gap-1 text-sm font-medium">Preset type
+                <Select value={presetSampleType} onValueChange={(value) => {
+                  setPresetSampleType(value);
+                  setPresetEdited(false);
+                  setAdvancedSettings(JSON.stringify(preflightQuery.data?.sample_type_presets?.[value] ?? defaultDiannSettings, null, 2));
+                }}>
+                  <SelectTrigger aria-label="DIA-NN preset type"><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="real_sample">Real samples</SelectItem><SelectItem value="qc_hye">QC / HYE</SelectItem><SelectItem value="blank">Blanks</SelectItem><SelectItem value="library">Library runs</SelectItem>
+                  </SelectContent>
+                </Select>
+              </label>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <label className="grid gap-1 text-sm">Q-value threshold
+                <Select value={String(diannSettingsForm.q_value ?? 0.005)} onValueChange={(value) => updateDiannSetting("q_value", Number(value))}>
+                  <SelectTrigger aria-label="DIA-NN q-value threshold"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="0.001">0.001</SelectItem><SelectItem value="0.005">0.005</SelectItem><SelectItem value="0.01">0.01</SelectItem></SelectContent>
+                </Select>
+              </label>
+              {([['mass_acc', 'MS2 mass accuracy'], ['mass_acc_ms1', 'MS1 mass accuracy']] as const).map(([key, label]) => <label key={key} className="grid gap-1 text-sm">{label} (ppm)
+                <input className="h-10 rounded-md border bg-background px-3 tabular-nums" type="number" min="1" max="100" step="1" value={Number(diannSettingsForm[key] ?? (key === "mass_acc" ? 15 : 10))} onChange={(event) => updateDiannSetting(key, Number(event.target.value))} />
+              </label>)}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {([['matrices', 'Generate matrices'], ['individual_reports', 'Individual reports'], ['individual_mass_acc', 'Individual mass accuracy'], ['individual_windows', 'Individual windows'], ['generate_speclib', 'Generate spectral library'], ['fasta_search', 'Search FASTA']] as const).map(([key, label]) => <label key={key} className="flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm"><input type="checkbox" checked={Boolean(diannSettingsForm[key] ?? defaultDiannSettings[key as keyof typeof defaultDiannSettings])} onChange={(event) => updateDiannSetting(key, event.target.checked)} />{label}</label>)}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+              <p className="max-w-2xl text-xs text-muted-foreground">Threads and temporary storage are assigned by the processing node. Saving updates the experiment preset used for this sample type.</p>
+              <Button variant="secondary" disabled={!isOperator || (!isExperimentRoute && !presetExperimentId) || savePresetMutation.isPending} onClick={() => savePresetMutation.mutate()}><Save className="h-4 w-4" />{savePresetMutation.isPending ? "Saving…" : "Save DIA-NN preset"}</Button>
+            </div>
+            {savePresetMutation.error instanceof Error ? <div role="alert" className="text-sm text-destructive">{savePresetMutation.error.message}</div> : null}
+          </div>
         </CardContent>
       </Card>
       <Card id="worklists" className="scroll-mt-36">
@@ -1057,7 +1238,7 @@ export default function ProjectWorkspacePage() {
         </CardContent>
       </Card>
 
-      {selectedRun ? <RunDetail projectId={projectId} row={selectedRun} onEdit={() => startEdit(selectedRun)} isOperator={isOperator} /> : null}
+      {selectedRun ? <RunDetail projectId={projectId} row={selectedRun} onEdit={() => startEdit(selectedRun)} /> : null}
 
       <Dialog open={Boolean(editDraft)} onOpenChange={(open) => !open && setEditDraft(null)}>
         <DialogContent>
@@ -1315,12 +1496,10 @@ function RunDetail({
   projectId,
   row,
   onEdit,
-  isOperator,
 }: {
   projectId: number;
   row: ProjectResearcherRun;
   onEdit: () => void;
-  isOperator: boolean;
 }) {
   return (
     <Card>
@@ -1336,37 +1515,6 @@ function RunDetail({
           </Button>
         </div>
       </CardHeader>
-      <CardContent className="grid gap-4 lg:grid-cols-3">
-        <div className="rounded-lg border p-3">
-          <div className="text-xs font-bold uppercase text-muted-foreground">Raw file</div>
-          <Link className="mt-2 block break-all font-semibold text-primary underline decoration-dotted underline-offset-4" to={`/projects/${projectId}/samples/${row.sample.id}`}>{row.raw_file?.filename ?? "Missing"}</Link>
-          <div className="mt-1 text-sm text-muted-foreground">
-            {row.raw_file ? (
-              formatBytes(row.raw_file.size_bytes)
-            ) : (
-              isOperator ? (
-                <Link className="font-medium text-primary" to={`/acquisition-agent?project=${projectId}&run=${row.run.id}`}>
-                  Stream for this run
-                </Link>
-              ) : (
-                "Stream queued through the lab workflow"
-              )
-            )}
-          </div>
-        </div>
-        <div className="rounded-lg border p-3">
-          <div className="text-xs font-bold uppercase text-muted-foreground">Processing</div>
-          <div className="mt-2">{row.processing_job ? <StatusBadge status={row.processing_job.status} /> : <span className="text-sm text-muted-foreground">Not queued</span>}</div>
-          <div className="mt-1 text-sm text-muted-foreground">{row.processing_job?.pipeline_name ?? "Queue when raw file is ready"}</div>
-        </div>
-        <div className="rounded-lg border p-3">
-          <div className="text-xs font-bold uppercase text-muted-foreground">MS2 spectra</div>
-          <div className="mt-2 font-semibold">{row.stats.indexed_spectra_count || row.stats.ms2_spectra_count || "-"}</div>
-          <div className="mt-1 text-sm text-muted-foreground">
-            {row.raw_file ? <Link className="font-medium text-primary underline underline-offset-2" to={`/projects/${projectId}/samples/${row.sample.id}`}>Open sample report</Link> : "No raw file yet"}
-          </div>
-        </div>
-      </CardContent>
     </Card>
   );
 }
