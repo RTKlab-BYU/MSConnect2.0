@@ -78,19 +78,20 @@ export default function WorklistGeneratorPage() {
   const [searchParams] = useSearchParams();
   const requestedProjectId = Number(searchParams.get("project"));
   const requestedExperimentId = Number(searchParams.get("experiment"));
+  const requestedWorklistId = searchParams.get("worklist") ?? "";
   const [selectedProjectId, setSelectedProjectId] = useState(Number.isFinite(requestedProjectId) ? String(requestedProjectId) : "");
   const [selectedExperimentId, setSelectedExperimentId] = useState("");
   const [newExperimentName, setNewExperimentName] = useState("Acquisition series 1");
   const [worklistName, setWorklistName] = useState("Acquisition 1");
   const [worklistNameTouched, setWorklistNameTouched] = useState(false);
-  const [worklistSaveMode, setWorklistSaveMode] = useState<"new" | "overwrite">("new");
-  const [overwriteWorklistId, setOverwriteWorklistId] = useState("");
+  const [worklistSaveMode, setWorklistSaveMode] = useState<"new" | "overwrite">(requestedWorklistId ? "overwrite" : "new");
+  const [overwriteWorklistId, setOverwriteWorklistId] = useState(requestedWorklistId);
   const [configurationId, setConfigurationId] = useState("");
   const [description, setDescription] = useState("");
   const [groupsText, setGroupsText] = useState("");
   const [metadataFile, setMetadataFile] = useState<File | null>(null);
   const [plateFile, setPlateFile] = useState<File | null>(null);
-  const [stage, setStage] = useState(0);
+  const [stage, setStage] = useState(requestedWorklistId ? 2 : 0);
   const [metadataResult, setMetadataResult] = useState<WorklistGeneratorResponse | null>(null);
   const [plateResult, setPlateResult] = useState<WorklistGeneratorResponse | null>(null);
   const [savedResult, setSavedResult] = useState<WorklistImportResponse | null>(null);
@@ -174,6 +175,8 @@ export default function WorklistGeneratorPage() {
 
   useEffect(() => {
     if (worklistSaveMode !== "overwrite") return;
+    if (!selectedExperiment) return;
+    if (existingWorklistsQuery.isLoading) return;
     if (!overwriteableWorklists.some((worklist) => String(worklist.id) === overwriteWorklistId)) {
       const firstAvailable = overwriteableWorklists[0];
       setOverwriteWorklistId(firstAvailable ? String(firstAvailable.id) : "");
@@ -189,7 +192,7 @@ export default function WorklistGeneratorPage() {
       setWorklistNameTouched(true);
       if (selectedOverwriteWorklist.configuration) setConfigurationId(String(selectedOverwriteWorklist.configuration));
     }
-  }, [overwriteWorklistId, overwriteableWorklists, selectedOverwriteWorklist, worklistName, worklistSaveMode]);
+  }, [existingWorklistsQuery.isLoading, overwriteWorklistId, overwriteableWorklists, selectedExperiment, selectedOverwriteWorklist, worklistName, worklistSaveMode]);
 
   useEffect(() => {
     if (configurations.length && !configurations.some((configuration) => String(configuration.id) === configurationId)) {
@@ -461,8 +464,8 @@ export default function WorklistGeneratorPage() {
       {stage === 2 ? (
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5 text-accent" /> Generate and store acquisition worklist</CardTitle>
-            <CardDescription>Upload the completed User and Manager workbook. MSConnect gives instrument filenames an acquisition-specific tag so repeated samples remain uniquely matchable, then stores the files, sample roles, metadata, configuration, and worklist under the selected project and experiment.</CardDescription>
+            <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5 text-accent" />{worklistSaveMode === "overwrite" ? "Edit and overwrite worklist" : "Generate and store acquisition worklist"}</CardTitle>
+            <CardDescription>{worklistSaveMode === "overwrite" ? "Upload the edited User and Manager workbook for the selected worklist. Download its source workbook from the project worklists page when available; saving advances the revision and replaces the planned entries." : "Upload the completed User and Manager workbook. MSConnect gives instrument filenames an acquisition-specific tag so repeated samples remain uniquely matchable, then stores the files, sample roles, metadata, configuration, and worklist under the selected project and experiment."}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
             <label className="grid gap-2 text-sm font-semibold">

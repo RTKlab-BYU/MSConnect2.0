@@ -477,6 +477,10 @@ export function downloadGeneratedWorklist(worklistId: number, exportFormat: "ms"
   return downloadResource(`/acquisition-worklists/${worklistId}/generated-csv/?export_format=${exportFormat}`);
 }
 
+export function downloadGeneratedWorklistSource(worklistId: number): Promise<Blob> {
+  return downloadResource(`/acquisition-worklists/${worklistId}/source-workbook/`);
+}
+
 export function queueProjectReadyRuns(projectId: number, experimentId?: number): Promise<{ queued: number; jobs: ProcessingJob[] }> {
   return postResource(`/projects/${projectId}/queue-ready-runs/`, experimentId ? { experiment: experimentId } : {});
 }

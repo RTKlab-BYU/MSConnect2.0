@@ -3168,6 +3168,20 @@ class AgentPingView(AgentApiView):
         )
 
 
+def _worklist_metadata_source_path(worklist):
+    """Use a shared instrument output folder captured in worklist rows as a watcher hint."""
+    if worklist is None:
+        return ""
+    paths = []
+    for entry in worklist.entries.filter(is_active=True).only("metadata"):
+        metadata = entry.metadata if isinstance(entry.metadata, dict) else {}
+        value = str(metadata.get("ms_path") or "").strip().strip('"')
+        if value and re.match(r"^(?:[A-Za-z]:[\\/]|/)", value):
+            paths.append(value)
+    normalized = {re.sub(r"[\\/]+", "/", value).rstrip("/").casefold() for value in paths}
+    return paths[0] if paths and len(normalized) == 1 else ""
+
+
 class AgentConfigView(AgentApiView):
     """Configuration consumed by acquisition PCs; never exposes another agent's routes."""
 
@@ -3207,6 +3221,7 @@ class AgentConfigView(AgentApiView):
                 "source_path": (
                     (((route.worklist.metadata or {}).get("generator_metadata") or {}).get("acquisition_output_path", "") if route.worklist_id else "")
                     or (route.metadata or {}).get("acquisition_output_path", "")
+                    or (_worklist_metadata_source_path(route.worklist) if route.worklist_id else "")
                 ),
                 "spool_folder": route.spool_folder,
                 "mode": route.mode,
@@ -7367,7 +7382,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
 
         if pipeline:
             parameters = (worklist.metadata or {}).get("processing_plan") or pipeline.parameters or {}
-            selected_organisms = _normalize_organisms(
+            organism_hint = (
                 organism_selection(
                     (experiment.metadata or {}).get("diann") if experiment else {},
                     experiment.metadata if experiment else {},
@@ -7376,10 +7391,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 )
                 or (experiment.metadata if experiment else {}).get("organisms")
                 or (project.metadata or {}).get("organisms")
-                or (parameters.get("reference_assets") or {}).get("organisms")
-                or parameters.get("organisms")
-                or ["human", "yeast", "ecoli"]
             )
+            selected_organisms = _normalize_organisms(
+                organism_hint
+            ) if organism_hint else []
             processing_preset = str(parameters.get("processing_preset") or "")
             diann_version = pipeline.version
             speclib_mode = _diann_speclib_mode(processing_preset)
@@ -7387,7 +7402,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             source_label = "Project pipeline"
             source_detail = f"Using processing pipeline {pipeline.name} {pipeline.version}."
         else:
-            selected_organisms = _normalize_organisms(
+            organism_hint = (
                 organism_selection(
                     (experiment.metadata or {}).get("diann") if experiment else {},
                     experiment.metadata if experiment else {},
@@ -7396,8 +7411,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 )
                 or (experiment.metadata if experiment else {}).get("organisms")
                 or (project.metadata or {}).get("organisms")
-                or ["human", "yeast", "ecoli"]
             )
+            selected_organisms = _normalize_organisms(
+                organism_hint
+            ) if organism_hint else []
             parameters = self._build_diann_pipeline_parameters(
                 {
                     "organisms": selected_organisms,
@@ -8689,6 +8706,25 @@ class AcquisitionWorklistViewSet(AuthenticatedModelViewSet):
         filename_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", project_code).strip("_-") or worklist.name
         download_name = f"{filename_stem}_{export_type}.csv"
         return FileResponse(path.open("rb"), as_attachment=True, filename=download_name, content_type="text/csv")
+
+    @action(detail=True, methods=["get"], url_path="source-workbook")
+    def source_workbook(self, request, pk=None):
+        worklist = self.get_object()
+        artifacts = (worklist.metadata or {}).get("generator_artifacts") or {}
+        directory = artifacts.get("directory")
+        filename = artifacts.get("source_workbook")
+        if not directory or not filename:
+            raise ValidationError({"worklist": "This worklist has no saved source workbook."})
+        root = Path(settings.MEDIA_ROOT).resolve()
+        path = (root / directory / Path(filename).name).resolve()
+        if root not in path.parents or not path.is_file():
+            raise ValidationError({"worklist": "The source workbook is unavailable."})
+        return FileResponse(
+            path.open("rb"),
+            as_attachment=True,
+            filename=Path(filename).name,
+            content_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+        )
 
 
 class HyeTargetProfileViewSet(AuthenticatedModelViewSet):

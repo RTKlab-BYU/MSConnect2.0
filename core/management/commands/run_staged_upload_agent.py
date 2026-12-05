@@ -104,8 +104,20 @@ class Command(BaseCommand):
                         if item.get("expected_filename")
                     }
                     allowed_extensions = tuple(config.get("allowed_acquisition_extensions") or (".raw", ".mzml", ".mzxml", ".wiff", ".scan", ".d"))
+                    expected_by_stem = {}
+                    ambiguous_stems = set()
+                    for expected_name, item in expected_files.items():
+                        stem = Path(expected_name).stem.casefold()
+                        if stem in expected_by_stem and expected_by_stem[stem] != item:
+                            ambiguous_stems.add(stem)
+                        else:
+                            expected_by_stem[stem] = item
+                    for stem in ambiguous_stems:
+                        expected_by_stem.pop(stem, None)
                     for path in self._discover(source_base, allowed_extensions=allowed_extensions):
                         expected = expected_files.get(path.name.casefold())
+                        if not expected and path.suffix.lower() in {str(ext).lower() for ext in allowed_extensions}:
+                            expected = expected_by_stem.get(path.stem.casefold())
                         if route["mode"] == "worklist" and not expected:
                             continue
                         candidates += 1
