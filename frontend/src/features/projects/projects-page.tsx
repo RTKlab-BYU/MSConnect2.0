@@ -449,12 +449,13 @@ export default function ProjectsPage() {
                     <section className="grid gap-4">
                       <div className="grid gap-3 md:grid-cols-2">
                         <label className="grid gap-1 text-sm font-bold">
-                          Managed LC-MS configuration
+                          LC-MS setup and method (optional)
                           <Select value={instrumentConfiguration} onValueChange={setInstrumentConfiguration}>
                             <SelectTrigger>
-                              <SelectValue placeholder="Select configuration" />
+                              <SelectValue placeholder="Add configuration later" />
                             </SelectTrigger>
                             <SelectContent>
+                              <SelectItem value="none">Add configuration later</SelectItem>
                               {activeConfigurations.map((configuration) => (
                                 <SelectItem key={configuration.id} value={String(configuration.id)}>
                                   {configuration.name}{configuration.lc_instrument_name ? ` · LC: ${configuration.lc_instrument_name}` : ""}{configuration.method_name ? ` · ${configuration.method_name}` : ""}
@@ -462,7 +463,7 @@ export default function ProjectsPage() {
                               ))}
                             </SelectContent>
                           </Select>
-                          <span className="text-xs font-normal text-muted-foreground">Choose the LC-MS setup and method used for this project. Admins maintain the saved settings; your selection is recorded with the project worklist.</span>
+                          <span className="text-xs font-normal text-muted-foreground">Add the LC, method, and acquisition settings when known. This metadata can be added later; it does not determine which acquisition computer watches the worklist.</span>
                           {canManageConfigurations ? <Link className="text-xs font-semibold text-primary underline underline-offset-2" to="/admin/lc-ms">Manage LC-MS setups</Link> : null}
                         </label>
                         <label className="grid gap-1 text-sm font-bold">
@@ -490,7 +491,7 @@ export default function ProjectsPage() {
                       </div>
                       {activeConfigurations.length === 0 ? (
                         <div role="status" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
-                          No active LC-MS configurations are available for this facility. Ask an administrator to add the LC and method settings before creating an acquisition worklist.
+                          No active LC-MS configurations are available for this facility. You can add the setup later, or ask an administrator to create it now.
                         </div>
                       ) : null}
                       <div className="grid gap-3 rounded-lg bg-muted p-4 md:grid-cols-[1fr_180px]">
@@ -736,7 +737,7 @@ export default function ProjectsPage() {
                       {step === 0 ? "Cancel" : "Back"}
                     </Button>
                     {step < wizardSteps.length - 1 ? (
-                      <Button type="button" disabled={step === 3 && (!activeConfigurations.some((configuration) => String(configuration.id) === instrumentConfiguration) || configurationQuery.isLoading)} onClick={() => setStep((current) => current + 1)}>
+                      <Button type="button" onClick={() => setStep((current) => current + 1)}>
                         Next
                         <ChevronRight className="h-4 w-4" />
                       </Button>

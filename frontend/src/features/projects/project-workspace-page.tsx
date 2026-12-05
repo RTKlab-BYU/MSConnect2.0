@@ -32,6 +32,9 @@ import {
   removeProjectMember,
   fetchAcquisitionRoutes,
   fetchAcquisitionAgents,
+  assignProjectAcquisitionAgent,
+  startProjectFolderAcquisition,
+  finishProjectFolderAcquisition,
   fetchDiannPresets,
   createDiannPreset,
   fetchReferenceAssets,
@@ -202,6 +205,9 @@ export default function ProjectWorkspacePage() {
   const [presetEdited, setPresetEdited] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [selectedAcquisitionAgentId, setSelectedAcquisitionAgentId] = useState("");
+  const [folderExperimentName, setFolderExperimentName] = useState("");
+  const [folderAcquisitionPath, setFolderAcquisitionPath] = useState("");
+  const [folderAcquisitionNotice, setFolderAcquisitionNotice] = useState("");
   const statusParams = isExperimentRoute ? { experiment: experimentId } : undefined;
   const presetExperimentParams = isExperimentRoute ? statusParams : presetExperimentId ? { experiment: Number(presetExperimentId) } : undefined;
   const statusQueryKey = queryKeys.projectResearcherStatus(projectId, statusParams);
@@ -257,6 +263,36 @@ export default function ProjectWorkspacePage() {
     enabled: Number.isFinite(projectId) && activeSection === "worklists",
     refetchInterval: 15_000,
   });
+  const assignAcquisitionAgentMutation = useMutation({
+    mutationFn: (agentId: number) => assignProjectAcquisitionAgent(projectId, agentId),
+    onSuccess: async (result) => {
+      setSelectedAcquisitionAgentId(String(result.agent.id));
+      await queryClient.invalidateQueries({ queryKey: queryKeys.acquisitionRoutes({ project: projectId, page: 1, page_size: 100 }) });
+    },
+  });
+  const startFolderAcquisitionMutation = useMutation({
+    mutationFn: () => startProjectFolderAcquisition(projectId, {
+      agent: Number(selectedAcquisitionAgentId),
+      experiment_name: folderExperimentName.trim(),
+      acquisition_output_path: folderAcquisitionPath.trim(),
+    }),
+    onSuccess: async (result) => {
+      setFolderAcquisitionNotice(`Watching ${result.experiment.name}.`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.acquisitionRoutes({ project: projectId, page: 1, page_size: 100 }) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.acquisitions(worklistParams) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projectExperiments(projectId) }),
+        queryClient.invalidateQueries({ queryKey: statusQueryKey }),
+      ]);
+    },
+  });
+  const finishFolderAcquisitionMutation = useMutation({
+    mutationFn: (routeId: number) => finishProjectFolderAcquisition(projectId, routeId),
+    onSuccess: async (route) => {
+      setFolderAcquisitionNotice(`Finished watching ${route.name}.`);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.acquisitionRoutes({ project: projectId, page: 1, page_size: 100 }) });
+    },
+  });
   const diannPresetsQuery = useQuery({
     queryKey: queryKeys.diannPresets({ project: projectId, page: 1, page_size: 100 }),
     queryFn: () => fetchDiannPresets({ project: projectId, page: 1, page_size: 100 }),
@@ -307,9 +343,16 @@ export default function ProjectWorkspacePage() {
     const candidate = metadata.well_type ?? metadata.sample_type ?? metadata.type;
     return typeof candidate === "string" ? candidate.trim() : "";
   }).filter(Boolean))];
-  const acquisitionRoutes = acquisitionAgentRoutesQuery.data?.results ?? [];
-  const selectedAcquisitionRoute = acquisitionRoutes.find((route) => String(route.id) === selectedAcquisitionAgentId);
-  const selectedAcquisitionAgent = acquisitionAgentsQuery.data?.results.find((agent) => String(agent.id) === String(selectedAcquisitionRoute?.agent));
+  const acquisitionRoutes = (acquisitionAgentRoutesQuery.data?.results ?? []).filter((route) => route.status === "active");
+  const folderWatchRoutes = acquisitionRoutes.filter((route) => route.mode === "adhoc" && route.metadata.watch_all_files === true);
+  const acquisitionAgentOptions = (acquisitionAgentsQuery.data?.results ?? []).filter((agent) => agent.active && agent.ms_instrument);
+  const selectedAcquisitionAgent = acquisitionAgentOptions.find((agent) => String(agent.id) === selectedAcquisitionAgentId);
+  const selectedAcquisitionRoute = acquisitionRoutes.find((route) => String(route.agent) === selectedAcquisitionAgentId);
+  useEffect(() => {
+    if (!selectedAcquisitionAgentId && acquisitionRoutes.length) {
+      setSelectedAcquisitionAgentId(String(acquisitionRoutes[0].agent));
+    }
+  }, [acquisitionAgentRoutesQuery.data, acquisitionRoutes, selectedAcquisitionAgentId]);
   const qcStandards = qcStandardsQuery.data?.results ?? [];
   const selectedRun = runs.find((row) => row.run.id === selectedRunId) ?? runs[0];
   const readyToProcess = runs.filter((row) => row.raw_file && !row.processing_job);
@@ -970,15 +1013,29 @@ export default function ProjectWorkspacePage() {
           </div> : null}
 
           <button type="button" className="flex w-full items-center justify-between rounded-md border p-3 text-left" onClick={() => setOpenSetupPanel(openSetupPanel === "agent" ? null : "agent")}>
-            <span><span className="block font-semibold">2. Acquisition agent</span><span className="text-sm text-muted-foreground">{selectedAcquisitionRoute ? `${selectedAcquisitionRoute.agent_name} · ${selectedAcquisitionRoute.name}` : "Select and validate the LC setup"}</span></span><span aria-hidden="true">{openSetupPanel === "agent" ? "−" : "+"}</span>
+            <span><span className="block font-semibold">2. Acquisition agent</span><span className="text-sm text-muted-foreground">{selectedAcquisitionAgent ? `${selectedAcquisitionAgent.ms_instrument_name ?? "Mass spectrometer"} · ${selectedAcquisitionAgent.name}` : "Select the mass spectrometer for this project"}</span></span><span aria-hidden="true">{openSetupPanel === "agent" ? "−" : "+"}</span>
           </button>
           {openSetupPanel === "agent" ? <div className="grid gap-3 rounded-md border p-3">
-            <div className="flex flex-wrap items-end gap-3"><label className="grid min-w-64 flex-1 gap-1 text-sm font-medium">Project acquisition route
-              <Select value={selectedAcquisitionAgentId} onValueChange={(value) => { setSelectedAcquisitionAgentId(value); setOpenSetupPanel("diann"); }}><SelectTrigger aria-label="Choose acquisition agent"><SelectValue placeholder="Choose an agent and LC route" /></SelectTrigger><SelectContent>{acquisitionRoutes.map((route) => <SelectItem key={route.id} value={String(route.id)}>{route.agent_name} · {route.name}</SelectItem>)}</SelectContent></Select>
-            </label><Button type="button" variant="secondary" disabled={!selectedAcquisitionAgentId || acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching} onClick={() => { void acquisitionAgentRoutesQuery.refetch(); void acquisitionAgentsQuery.refetch(); }}><RefreshCw className="h-4 w-4" />{acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching ? "Checking…" : "Verify LC setup"}</Button></div>
-            {selectedAcquisitionRoute ? <div role="status" className="grid gap-1 rounded-md bg-muted p-3 text-sm"><div className="font-medium">{selectedAcquisitionRoute.source_prefix || "Project root"} → {selectedAcquisitionRoute.spool_folder || "Spool root"}</div><div className="text-muted-foreground">Agent {selectedAcquisitionRoute.agent_status} · route {selectedAcquisitionRoute.status} · last seen {selectedAcquisitionRoute.agent_last_seen_at ? formatDate(selectedAcquisitionRoute.agent_last_seen_at) : "never"}</div><div className="break-words text-xs text-muted-foreground">LC validation: {selectedAcquisitionAgent?.last_validation && Object.keys(selectedAcquisitionAgent.last_validation).length ? JSON.stringify(selectedAcquisitionAgent.last_validation) : "No validation report recorded yet."}</div></div> : null}
+            <div className="flex flex-wrap items-end gap-3"><label className="grid min-w-64 flex-1 gap-1 text-sm font-medium">Mass spectrometer
+              <Select value={selectedAcquisitionAgentId} onValueChange={(value) => assignAcquisitionAgentMutation.mutate(Number(value))} disabled={assignAcquisitionAgentMutation.isPending}><SelectTrigger aria-label="Choose mass spectrometer"><SelectValue placeholder="Choose a mass spectrometer" /></SelectTrigger><SelectContent>{acquisitionAgentOptions.map((agent) => <SelectItem key={agent.id} value={String(agent.id)}>{agent.ms_instrument_name ?? agent.name} · {agent.name}</SelectItem>)}</SelectContent></Select>
+            </label><Button type="button" variant="secondary" disabled={acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching} onClick={() => { void acquisitionAgentRoutesQuery.refetch(); void acquisitionAgentsQuery.refetch(); }}><RefreshCw className="h-4 w-4" />{acquisitionAgentRoutesQuery.isFetching || acquisitionAgentsQuery.isFetching ? "Refreshing…" : "Refresh agents"}</Button></div>
+            {selectedAcquisitionRoute ? <div role="status" className="grid gap-1 rounded-md bg-muted p-3 text-sm"><div className="font-medium">Worklist paths are monitored by {selectedAcquisitionAgent?.name}.</div><div className="text-muted-foreground">Agent {selectedAcquisitionRoute.agent_status} · last seen {selectedAcquisitionRoute.agent_last_seen_at ? formatDate(selectedAcquisitionRoute.agent_last_seen_at) : "never"} · {acquisitionRoutes.filter((route) => String(route.agent) === selectedAcquisitionAgentId).length} active project worklist route(s)</div><div className="break-words text-xs text-muted-foreground">The watcher follows acquisition folders and expected filenames recorded on each worklist. LC and method details stay with experiment metadata.</div></div> : null}
+            {selectedAcquisitionAgent && !selectedAcquisitionRoute ? <p role="status" className="text-sm text-muted-foreground">{selectedAcquisitionAgent.name} is selected. Worklist monitoring will start as worklists with expected filenames are added.</p> : null}
+            {assignAcquisitionAgentMutation.error instanceof Error ? <p role="alert" className="text-sm text-destructive">Could not assign the acquisition computer: {assignAcquisitionAgentMutation.error.message}</p> : null}
             {acquisitionAgentRoutesQuery.isError ? <p role="alert" className="text-sm text-destructive">Could not load acquisition routes: {acquisitionAgentRoutesQuery.error.message}</p> : null}
-            {!acquisitionAgentRoutesQuery.isLoading && !acquisitionRoutes.length ? <p className="text-sm text-muted-foreground">No acquisition routes are assigned to this project.</p> : null}
+            {!acquisitionAgentsQuery.isLoading && !acquisitionAgentOptions.length ? <p className="text-sm text-muted-foreground">No active acquisition computers are available for this project’s facility.</p> : null}
+            <section className="grid gap-3 rounded-md border bg-background p-3">
+              <div><h3 className="font-semibold">Start a folder acquisition</h3><p className="mt-1 text-sm text-muted-foreground">Create an experiment and upload every supported raw acquisition file found in the folder. This does not create or require a worklist or LC configuration.</p></div>
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="grid gap-1 text-sm font-medium">Experiment name<Input value={folderExperimentName} onChange={(event) => setFolderExperimentName(event.target.value)} placeholder="e.g. Pilot acquisition" /></label>
+                <label className="grid gap-1 text-sm font-medium md:col-span-2">Acquisition folder path<Input value={folderAcquisitionPath} onChange={(event) => setFolderAcquisitionPath(event.target.value)} placeholder="e.g. D:\\InstrumentData\\Project\\Acquisition 1" /><span className="text-xs font-normal text-muted-foreground">Use the full path as seen by the selected MS computer. The watcher scans subfolders too.</span></label>
+              </div>
+              {folderAcquisitionNotice ? <p role="status" className="rounded-md bg-success/10 px-3 py-2 text-sm text-success">{folderAcquisitionNotice}</p> : null}
+              {startFolderAcquisitionMutation.error instanceof Error ? <p role="alert" className="text-sm text-destructive">Could not start the folder acquisition: {startFolderAcquisitionMutation.error.message}</p> : null}
+              <Button type="button" className="w-fit" disabled={!selectedAcquisitionAgentId || !folderExperimentName.trim() || !folderAcquisitionPath.trim() || startFolderAcquisitionMutation.isPending} onClick={() => startFolderAcquisitionMutation.mutate()}>{startFolderAcquisitionMutation.isPending ? "Starting folder watch…" : "Create experiment and watch folder"}</Button>
+              {folderWatchRoutes.length ? <div className="grid gap-2 border-t pt-3"><h4 className="text-sm font-semibold">Folder watches in progress</h4>{folderWatchRoutes.map((route) => <div key={route.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted p-3 text-sm"><div className="min-w-0"><div className="font-medium">{route.experiment_name || route.name}</div><div className="break-all text-xs text-muted-foreground">{String(route.metadata.acquisition_output_path || "Folder path unavailable")} · {route.agent_status === "online" ? "watcher online" : `watcher ${route.agent_status}`}</div></div><Button type="button" variant="secondary" disabled={finishFolderAcquisitionMutation.isPending} onClick={() => finishFolderAcquisitionMutation.mutate(Number(route.id))}>{finishFolderAcquisitionMutation.isPending ? "Finishing…" : "Finish acquisition"}</Button></div>)}</div> : null}
+              {finishFolderAcquisitionMutation.error instanceof Error ? <p role="alert" className="text-sm text-destructive">Could not finish the acquisition: {finishFolderAcquisitionMutation.error.message}</p> : null}
+            </section>
           </div> : null}
 
           <button type="button" className="flex w-full items-center justify-between rounded-md border p-3 text-left" onClick={() => setOpenSetupPanel(openSetupPanel === "diann" ? null : "diann")}>

@@ -24,6 +24,7 @@ export default function AgentProvisioningPage() {
   const [apiUrl, setApiUrl] = useState(`${window.location.origin}/api`);
   const [engine, setEngine] = useState("diann");
   const [instrumentId, setInstrumentId] = useState("");
+  const [acquisitionSourceRoot, setAcquisitionSourceRoot] = useState("D:\\data");
   const [rawRoot, setRawRoot] = useState("/mnt/msconnect/raw");
   const [resultsRoot, setResultsRoot] = useState("/mnt/msconnect/results");
   const [sharedRoot, setSharedRoot] = useState("/mnt/msconnect/shared");
@@ -39,7 +40,7 @@ export default function AgentProvisioningPage() {
   const instruments = (instrumentsQuery.data?.results ?? []).filter((item) => item.active && ["ms", "lcms"].includes(item.instrument_type));
   const createMutation = useMutation({
     mutationFn: () => createProvisionedAgent(role === "acquisition_agent"
-      ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), spool_root: "C:\\MSConnect2\\spool" }
+      ? { role, name: name.trim(), api_url: apiUrl.trim(), ms_instrument: Number(instrumentId), source_root: acquisitionSourceRoot.trim(), spool_root: "C:\\MSConnect2\\spool" }
       : {
         role,
         name: name.trim(),
@@ -100,7 +101,8 @@ export default function AgentProvisioningPage() {
           <label className="grid gap-1 text-sm font-medium md:col-span-2">MSConnect server API address<Input value={apiUrl} onChange={(event) => setApiUrl(event.target.value)} placeholder="https://msconnect.example.org/api" autoComplete="url" /><span className="text-xs font-normal text-muted-foreground">Defaults to this page’s address. Override it when the node needs a different reachable address, such as http://10.55.69.67:8083/api.</span></label>
           {role === "acquisition_agent" ? <>
             <label className="grid gap-1 text-sm font-medium">Mass spectrometer assigned to this computer<select className="h-10 rounded-md border border-input bg-background px-3" value={instrumentId} onChange={(event) => setInstrumentId(event.target.value)}><option value="">Select a mass spectrometer</option>{instruments.map((item) => <option key={item.id} value={item.id}>{item.nickname} · {item.manufacturer} {item.model}</option>)}</select></label>
-            <p className="text-sm text-muted-foreground">The acquisition agent only needs its fixed MS assignment. Select the LC setup and method on each project or worklist; those details are saved with the acquisition metadata.</p>
+            <label className="grid gap-1 text-sm font-medium">Default acquisition data folder<Input value={acquisitionSourceRoot} onChange={(event) => setAcquisitionSourceRoot(event.target.value)} placeholder="D:\\data" /><span className="text-xs font-normal text-muted-foreground">Worklist paths can point anywhere the computer can read, including another drive or a temporary volume. This is only the fallback folder.</span></label>
+            <p className="text-sm text-muted-foreground">The acquisition agent is assigned to this mass spectrometer. LC setup and method details are experiment metadata and belong on the worklist.</p>
           </> : <>
             <p className="text-sm text-muted-foreground md:col-span-2">Choose Docker for the pinned container. Choose Native WSL2 to use DiaNN installations already on the Windows computer. Both modes read inputs and write results through server shares mounted inside WSL.</p>
             <label className="grid gap-1 text-sm font-medium">Processor runtime<select className="h-10 rounded-md border border-input bg-background px-3" value={processorRuntime} onChange={(event) => setProcessorRuntime(event.target.value as "docker" | "host")}><option value="docker">Docker · DIA-NN 2.7</option><option value="host">Native WSL2 · installed versions</option></select></label>

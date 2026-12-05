@@ -243,6 +243,25 @@ export function fetchAcquisitionRoutes(params: ListParams = {}) {
   return paginatedResource<AcquisitionRoute>("/acquisition-routes/", params);
 }
 
+export function assignProjectAcquisitionAgent(projectId: number, agentId: number) {
+  return postResource<{ agent: AcquisitionAgent; routes: AcquisitionRoute[] }>(`/projects/${projectId}/acquisition-agent/`, { agent: agentId });
+}
+
+export function startProjectFolderAcquisition(projectId: number, payload: {
+  agent: number;
+  experiment_name: string;
+  acquisition_output_path: string;
+}) {
+  return postResource<{ experiment: Experiment; route: AcquisitionRoute }>(
+    `/projects/${projectId}/start-folder-acquisition/`,
+    payload,
+  );
+}
+
+export function finishProjectFolderAcquisition(projectId: number, routeId: number) {
+  return postResource<AcquisitionRoute>(`/projects/${projectId}/finish-folder-acquisition/`, { route: routeId });
+}
+
 export function fetchProjectAssistant(id: number): Promise<ProjectAssistantIndex> {
   return getResource<ProjectAssistantIndex>(`/projects/${id}/assistant/`);
 }

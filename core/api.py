@@ -97,6 +97,7 @@ from .models import (
     DirectUploadSession,
     DirectUploadStatus,
     Experiment,
+    ExperimentStatus,
     Facility,
     FileMatchException,
     HyeTargetProfile,
@@ -714,6 +715,7 @@ class AcquisitionRouteSerializer(BaseSerializer):
     agent_status = serializers.SerializerMethodField()
     agent_last_seen_at = serializers.DateTimeField(source="agent.last_seen_at", read_only=True)
     project_code = serializers.CharField(source="project.code", read_only=True)
+    experiment_name = serializers.SerializerMethodField()
 
     class Meta(BaseSerializer.Meta):
         model = AcquisitionRoute
@@ -723,6 +725,13 @@ class AcquisitionRouteSerializer(BaseSerializer):
         if not obj.agent.last_seen_at:
             return "never"
         return "online" if (timezone.now() - obj.agent.last_seen_at).total_seconds() <= 120 else "stale"
+
+    def get_experiment_name(self, obj):
+        if obj.experiment_id:
+            return obj.experiment.name
+        if obj.worklist_id:
+            return obj.worklist.experiment.name
+        return ""
 
     def validate(self, attrs):
         source_prefix = str(attrs.get("source_prefix", getattr(self.instance, "source_prefix", "")) or "")
@@ -2625,7 +2634,7 @@ class AgentProvisioningView(APIView):
         acquisition_agents = AcquisitionAgent.objects.order_by("name").values(
             "id", "name", "token_label", "provisioning_status", "active", "last_seen_at"
         )
-        processors = ProcessingNode.objects.order_by("name").values(
+        processors = ProcessingNode.objects.exclude(node_type__in=("acquisition_agent", "watcher")).order_by("name").values(
             "id", "name", "node_type", "provisioning_status", "status", "last_heartbeat_at"
         )
         acquisition_agents = list(acquisition_agents)
@@ -2662,7 +2671,7 @@ class AgentProvisioningView(APIView):
             instrument = get_object_or_404(Instrument, pk=instrument_id, active=True)
             if instrument.instrument_type not in ("ms", "lcms"):
                 raise ValidationError({"ms_instrument": "The selected instrument must be an MS or LC-MS instrument."})
-            source_root = ""
+            source_root = str(request.data.get("source_root") or "D:/data").strip() or "D:/data"
             label = f"agent:{slugify(name)}"
             if label == "agent:":
                 raise ValidationError({"name": "Name must contain at least one letter or number."})
@@ -3195,7 +3204,10 @@ class AgentConfigView(AgentApiView):
                 "project_id": route.project_id,
                 "project_code": route.project.code,
                 "source_prefix": route.source_prefix,
-                "source_path": ((route.worklist.metadata or {}).get("generator_metadata") or {}).get("acquisition_output_path", "") if route.worklist_id else "",
+                "source_path": (
+                    (((route.worklist.metadata or {}).get("generator_metadata") or {}).get("acquisition_output_path", "") if route.worklist_id else "")
+                    or (route.metadata or {}).get("acquisition_output_path", "")
+                ),
                 "spool_folder": route.spool_folder,
                 "mode": route.mode,
                 "status": route.status,
@@ -3997,6 +4009,37 @@ def _can_manage_project_diann(user, project):
         or project.owner_id == user.pk
         or project.lab_id in set(active_lab_ids(user))
     )
+
+
+def _sync_project_acquisition_routes(project, agent):
+    """Keep one worklist-scoped watcher route per project worklist on its selected MS computer."""
+    worklists = AcquisitionWorklist.objects.filter(experiment__project=project).select_related("experiment")
+    route_ids = []
+    for worklist in worklists:
+        if not worklist.entries.filter(is_active=True).exists():
+            continue
+        route_name = f"{slugify(project.code)[:80] or 'project'}-worklist-{worklist.pk}"
+        spool_folder = f"project-{project.pk}/worklist-{worklist.pk}"
+        route, _created = AcquisitionRoute.objects.update_or_create(
+            agent=agent,
+            name=route_name,
+            defaults={
+                "project": project,
+                "source_prefix": "",
+                "spool_folder": spool_folder,
+                "mode": AcquisitionRouteMode.WORKLIST,
+                "worklist": worklist,
+                "experiment": worklist.experiment,
+                "processing_pipeline_id": (worklist.metadata or {}).get("processing_pipeline_id"),
+                "status": AcquisitionRouteStatus.ACTIVE,
+                "metadata": {"assigned_from_project": True},
+            },
+        )
+        route_ids.append(route.pk)
+    AcquisitionRoute.objects.filter(project=project, status=AcquisitionRouteStatus.ACTIVE).exclude(agent=agent).update(
+        status=AcquisitionRouteStatus.PAUSED
+    )
+    return list(AcquisitionRoute.objects.filter(pk__in=route_ids).select_related("agent", "project", "worklist", "experiment"))
 
 
 class DiannPresetViewSet(AuthenticatedModelViewSet):
@@ -5976,6 +6019,92 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             queryset = queryset.filter(lab_id=lab_filter)
         return queryset
 
+    @action(detail=True, methods=["post"], url_path="acquisition-agent")
+    def set_acquisition_agent(self, request, pk=None):
+        project = self.get_object()
+        if not _can_manage_project_diann(request.user, project):
+            raise PermissionDenied("Only members of the project lab can assign its acquisition computer.")
+        agent_id = request.data.get("agent")
+        agent = get_object_or_404(AcquisitionAgent.objects.select_related("ms_instrument"), pk=agent_id, active=True)
+        if not agent.ms_instrument_id or agent.ms_instrument.facility_id != project.lab.facility_id:
+            raise ValidationError({"agent": "Choose an active acquisition computer assigned to this project's facility."})
+
+        project.metadata = {**(project.metadata or {}), "acquisition_agent_id": agent.id}
+        project.save(update_fields=["metadata", "updated_at"])
+        routes = _sync_project_acquisition_routes(project, agent)
+        return Response({"agent": AcquisitionAgentSerializer(agent).data, "routes": AcquisitionRouteSerializer(routes, many=True).data})
+
+    @action(detail=True, methods=["post"], url_path="start-folder-acquisition")
+    def start_folder_acquisition(self, request, pk=None):
+        project = self.get_object()
+        if not _can_manage_project_diann(request.user, project):
+            raise PermissionDenied("Only members of the project lab can start an acquisition.")
+        experiment_name = str(request.data.get("experiment_name") or "").strip()
+        acquisition_path = str(request.data.get("acquisition_output_path") or "").strip()
+        if not experiment_name:
+            raise ValidationError({"experiment_name": "Enter an experiment name for this acquisition."})
+        if not acquisition_path or "\n" in acquisition_path or "\r" in acquisition_path or not re.match(r"^(?:[A-Za-z]:[\\/]|/)", acquisition_path):
+            raise ValidationError({"acquisition_output_path": "Enter an absolute Windows or Linux acquisition folder."})
+        agent = get_object_or_404(
+            AcquisitionAgent.objects.select_related("ms_instrument"),
+            pk=request.data.get("agent"),
+            active=True,
+        )
+        if not agent.ms_instrument_id or agent.ms_instrument.facility_id != project.lab.facility_id:
+            raise ValidationError({"agent": "Choose an active acquisition computer assigned to this project's facility."})
+        with transaction.atomic():
+            experiment = Experiment.objects.create(
+                project=project,
+                name=experiment_name,
+                created_by=request.user,
+                metadata={"setup_source": "folder_watch", "acquisition_agent_id": agent.id},
+            )
+            route = AcquisitionRoute.objects.create(
+                agent=agent,
+                project=project,
+                name=f"{slugify(project.code)[:64] or 'project'}-folder-{experiment.pk}",
+                source_prefix="",
+                spool_folder=f"project-{project.pk}/folder-{experiment.pk}",
+                mode=AcquisitionRouteMode.ADHOC,
+                experiment=experiment,
+                status=AcquisitionRouteStatus.ACTIVE,
+                metadata={"watch_all_files": True, "acquisition_output_path": acquisition_path},
+            )
+            project.metadata = {**(project.metadata or {}), "acquisition_agent_id": agent.id}
+            project.save(update_fields=["metadata", "updated_at"])
+            AcquisitionRoute.objects.filter(project=project, status=AcquisitionRouteStatus.ACTIVE).exclude(agent=agent).update(
+                status=AcquisitionRouteStatus.PAUSED
+            )
+        return Response({
+            "experiment": ExperimentSerializer(experiment).data,
+            "route": AcquisitionRouteSerializer(route).data,
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="finish-folder-acquisition")
+    def finish_folder_acquisition(self, request, pk=None):
+        project = self.get_object()
+        if not _can_manage_project_diann(request.user, project):
+            raise PermissionDenied("Only members of the project lab can finish an acquisition.")
+        route = get_object_or_404(
+            AcquisitionRoute,
+            pk=request.data.get("route"),
+            project=project,
+            mode=AcquisitionRouteMode.ADHOC,
+            metadata__watch_all_files=True,
+        )
+        route.status = AcquisitionRouteStatus.PAUSED
+        route.metadata = {
+            **(route.metadata or {}),
+            "finished_at": timezone.now().isoformat(),
+            "finished_by": request.user.get_username(),
+        }
+        route.save(update_fields=["status", "metadata", "updated_at"])
+        experiment = route.experiment
+        experiment.status = ExperimentStatus.COMPLETE
+        experiment.completed_at = timezone.now()
+        experiment.save(update_fields=["status", "completed_at", "updated_at"])
+        return Response(AcquisitionRouteSerializer(route).data)
+
     @action(detail=False, methods=["get"], url_path="portfolio")
     def portfolio(self, request):
         if not is_admin(request.user) and not is_portfolio_reviewer(request.user):
@@ -6834,6 +6963,12 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 if position not in incoming_positions and entry.is_active:
                     entry.is_active = False
                     entry.save(update_fields=["is_active", "updated_at"])
+
+        assigned_agent_id = (project.metadata or {}).get("acquisition_agent_id")
+        if assigned_agent_id:
+            agent = AcquisitionAgent.objects.filter(pk=assigned_agent_id, active=True).first()
+            if agent:
+                _sync_project_acquisition_routes(project, agent)
 
         return Response(
             {
@@ -8034,6 +8169,7 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
                 incoming_metadata.update({
                     "mode": staged_route.mode,
                     "experiment_id": staged_route.experiment_id,
+                    "worklist_id": staged_route.worklist_id,
                     "processing_pipeline_id": staged_route.processing_pipeline_id,
                 })
 
@@ -8052,7 +8188,7 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
 
         if run_id and not Run.objects.filter(pk=run_id, sample__experiment__project=project).exists():
             raise ValidationError({"run": "Run must belong to the selected project."})
-        if not run_id and intended_filename:
+        if not run_id and intended_filename and incoming_metadata.get("mode") != AcquisitionRouteMode.ADHOC:
             matched_run = _resolve_run_for_expected_filename(project_id=project.id, filename=intended_filename)
             if matched_run:
                 run_id = matched_run.id
@@ -8060,10 +8196,24 @@ class DirectUploadSessionViewSet(AuthenticatedModelViewSet):
             experiment = Experiment.objects.filter(pk=incoming_metadata["experiment_id"], project=project).first()
             if not experiment:
                 raise ValidationError({"metadata": "The ad hoc experiment must belong to the selected project."})
-            sample_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", filename.rsplit(".", 1)[0])[:240] or "uploaded-sample"
+            relative_path = str(incoming_metadata.get("source_relative_path") or filename).replace("\\", "/")
+            relative_stem = relative_path.rsplit(".", 1)[0]
+            sample_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", relative_stem)[-240:] or "uploaded-sample"
             sample, _ = Sample.objects.get_or_create(experiment=experiment, name=sample_name)
-            run, _ = Run.objects.get_or_create(sample=sample, run_name=filename[:240], defaults={"expected_filename": filename})
+            run, _ = Run.objects.get_or_create(sample=sample, run_name=relative_path[:240], defaults={"expected_filename": filename})
             run_id = run.id
+            folder_worklist = staged_route.worklist if staged_route and (staged_route.metadata or {}).get("watch_all_files") else None
+            if folder_worklist:
+                next_position = (folder_worklist.entries.order_by("-position").values_list("position", flat=True).first() or 0) + 1
+                WorklistEntry.objects.get_or_create(
+                    run=run,
+                    defaults={
+                        "worklist": folder_worklist,
+                        "position": next_position,
+                        "expected_filename": relative_path[:255],
+                        "metadata": {"source_relative_path": relative_path, "watch_all_files": True},
+                    },
+                )
         matched_run = Run.objects.filter(pk=run_id, sample__experiment__project=project).select_related(
             "sample", "sample__experiment"
         ).first() if run_id else None

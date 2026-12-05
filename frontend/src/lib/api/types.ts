@@ -400,6 +400,7 @@ export type AcquisitionRoute = {
   agent_last_seen_at: string | null;
   project: EntityId;
   project_code: string;
+  experiment_name: string;
   name: string;
   mode: string;
   source_prefix: string;

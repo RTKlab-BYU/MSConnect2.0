@@ -133,7 +133,7 @@ export default function WorklistGeneratorPage() {
     [configurationsQuery.data?.results, labQuery.data?.facility],
   );
   const groups = useMemo(() => groupsText.split(/[\n,]/).map((group) => group.trim()).filter(Boolean), [groupsText]);
-  const contextReady = Boolean(selectedProject && activeExperimentName && worklistName.trim() && configurationId);
+  const contextReady = Boolean(selectedProject && activeExperimentName && worklistName.trim());
 
   useEffect(() => {
     if (!projects.length) return;
@@ -201,7 +201,7 @@ export default function WorklistGeneratorPage() {
     mutationFn: () => generateProjectWorklist(Number(selectedProjectId), plateFile!, {
       worklistName: worklistName.trim(),
       experimentName: activeExperimentName,
-      instrumentConfigurationId: Number(configurationId),
+      ...(configurationId && configurationId !== "none" ? { instrumentConfigurationId: Number(configurationId) } : {}),
       generatorMetadata: {
         source: "worklist_generator",
         acquisition_output_path: acquisitionOutputPath.trim(),
@@ -327,12 +327,12 @@ export default function WorklistGeneratorPage() {
             </label>
           ) : null}
           <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2 xl:col-span-2">
-            LC-MS setup and method for this acquisition
-            <Select value={configurationId} onValueChange={setConfigurationId} disabled={!configurations.length}>
-              <SelectTrigger><SelectValue placeholder="No active LC-MS setup available" /></SelectTrigger>
-              <SelectContent>{configurations.map((configuration) => <SelectItem key={configuration.id} value={String(configuration.id)}>{configuration.name}{configuration.lc_instrument_name ? ` · LC: ${configuration.lc_instrument_name}` : ""}{configuration.method_name ? ` · ${configuration.method_name}` : ""}</SelectItem>)}</SelectContent>
+            LC-MS setup and method (optional)
+            <Select value={configurationId || "none"} onValueChange={setConfigurationId} disabled={!configurations.length}>
+              <SelectTrigger><SelectValue placeholder="Add configuration later" /></SelectTrigger>
+              <SelectContent><SelectItem value="none">Add configuration later</SelectItem>{configurations.map((configuration) => <SelectItem key={configuration.id} value={String(configuration.id)}>{configuration.name}{configuration.lc_instrument_name ? ` · LC: ${configuration.lc_instrument_name}` : ""}{configuration.method_name ? ` · ${configuration.method_name}` : ""}</SelectItem>)}</SelectContent>
             </Select>
-            {!configurations.length ? <span className="text-xs font-normal text-muted-foreground">Ask an administrator to add an active LC-MS setup for this project’s facility.</span> : <span className="text-xs font-normal text-muted-foreground">This selection is recorded with the acquisition. The acquisition agent remains assigned to its MS computer.</span>}
+            {!configurations.length ? <span className="text-xs font-normal text-muted-foreground">No active setup is available. Continue now and add it later when known.</span> : <span className="text-xs font-normal text-muted-foreground">The selected setup is recorded with the acquisition. You can also add it later; the acquisition agent remains assigned to its MS computer.</span>}
           </label>
         </CardContent>
       </Card>
