@@ -52,6 +52,7 @@ export default function AdminUserAccessPage({ embedded = false }: { embedded?: b
   const [membershipRole, setMembershipRole] = useState<MembershipRole>("researcher");
   const [membershipActive, setMembershipActive] = useState(true);
   const [setupUrl, setSetupUrl] = useState("");
+  const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -74,8 +75,6 @@ export default function AdminUserAccessPage({ embedded = false }: { embedded?: b
     setGlobalRole(selected.global_role);
     setMembershipRole(membership?.role ?? "researcher");
     setMembershipActive(membership?.active ?? false);
-    setError("");
-    setNotice("");
   }, [selected, labs]);
 
   const inviteMutation = useMutation({
@@ -86,6 +85,7 @@ export default function AdminUserAccessPage({ embedded = false }: { embedded?: b
       setEmail("");
       setSelectedId(result.user.id);
       setSetupUrl(result.invite_url ?? "");
+      setCopied(false);
       setNotice(`Account created for ${result.user.username}. Copy the setup link and share it with them.`);
       setError("");
     },
@@ -111,11 +111,23 @@ export default function AdminUserAccessPage({ embedded = false }: { embedded?: b
     mutationFn: resendAdminUserEmail,
     onSuccess: (result) => {
       setSetupUrl(result.account_url ?? "");
+      setCopied(false);
       setNotice("Copy the setup link and share it with the user.");
       setError("");
     },
     onError: (err) => { setError(err instanceof Error ? err.message : "Could not send account email."); setNotice(""); },
   });
+
+  async function copySetupLink() {
+    try {
+      await navigator.clipboard.writeText(setupUrl);
+      setCopied(true);
+      setError("");
+    } catch {
+      setCopied(false);
+      setError("Could not copy the setup link. Select and copy it from the field.");
+    }
+  }
 
   return (
     <div className="mx-auto grid w-full max-w-6xl gap-5">
@@ -128,7 +140,7 @@ export default function AdminUserAccessPage({ embedded = false }: { embedded?: b
       <div className="rounded-md border bg-secondary/20 px-4 py-3 text-sm">Create an account, then copy its one-time setup link and share it directly. Email delivery and verification are not enabled yet.</div>
 
       {error ? <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">{error}</div> : null}
-      {notice ? <div role="status" aria-live="polite" className="rounded-md border bg-secondary/40 px-4 py-3 text-sm">{notice}{setupUrl ? <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"><Input readOnly aria-label="Account setup link" value={setupUrl} /><Button variant="secondary" onClick={() => void navigator.clipboard.writeText(setupUrl)}><Copy className="h-4 w-4" />Copy link</Button></div> : null}</div> : null}
+      {notice ? <div role="status" aria-live="polite" className="grid gap-2 border bg-secondary/40 px-4 py-3 text-sm"><div>{notice}</div>{setupUrl ? <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"><Input readOnly aria-label="Account setup link" value={setupUrl} onFocus={(event) => event.currentTarget.select()} /><Button type="button" variant="secondary" onClick={() => void copySetupLink()}><Copy className="h-4 w-4" />{copied ? "Copied" : "Copy link"}</Button></div> : null}</div> : null}
 
       <Card>
         <CardHeader>
@@ -157,7 +169,7 @@ export default function AdminUserAccessPage({ embedded = false }: { embedded?: b
               <ul className="divide-y">
                 {users.map((user) => (
                   <li key={user.id}>
-                    <button type="button" onClick={() => { setSelectedId(user.id); setSetupUrl(""); setNotice(""); }} aria-pressed={selectedId === user.id} className="grid w-full gap-1 px-5 py-3 text-left hover:bg-secondary/40 aria-pressed:bg-secondary/60 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                    <button type="button" onClick={() => { setSelectedId(user.id); setSetupUrl(""); setCopied(false); setNotice(""); setError(""); }} aria-pressed={selectedId === user.id} className="grid w-full gap-1 px-5 py-3 text-left hover:bg-secondary/40 aria-pressed:bg-secondary/60 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
                       <span className="min-w-0"><span className="block truncate text-sm font-medium">{user.username}</span><span className="block truncate text-xs text-muted-foreground">{user.email || "No email"}</span></span>
                       <span className="text-xs text-muted-foreground">{accountState(user)} · {user.global_role}</span>
                     </button>
