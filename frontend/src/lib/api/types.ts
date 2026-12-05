@@ -321,6 +321,7 @@ export type WorklistImportRow = {
   plate?: string;
   condition?: string;
   hye_pair_label?: string;
+  hye_concentration?: string;
   notes?: string;
   metadata?: Record<string, unknown>;
 };
@@ -913,6 +914,7 @@ export type Run = {
   expected_filename: string;
   worklist_position: number | null;
   hye_pair_label: string;
+  hye_concentration: string;
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;

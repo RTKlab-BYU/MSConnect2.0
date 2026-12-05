@@ -69,6 +69,7 @@ export function parseWorklistText(text: string, instrumentKind: InstrumentWorkli
       well: value(["well", "vial", "autosampler_vial", "position"]),
       plate: value(["plate", "plate_id"]),
       hye_pair_label: value(["hye_pair_label", "hye pair", "qc_pair"]) || hye?.pairLabel || "",
+      hye_concentration: value(["hye_concentration", "hye concentration", "concentration"]),
       metadata: {
         ...Object.fromEntries(headers.map((header, headerIndex) => [header.replaceAll(" ", "_"), values[headerIndex] ?? ""])),
         source_format: vendorFormat ? `vendor_${instrumentKind}_worklist` : "csv_import",

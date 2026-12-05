@@ -351,6 +351,7 @@ class WorklistImportRowSerializer(serializers.Serializer):
     plate = serializers.CharField(max_length=128, required=False, allow_blank=True)
     condition = serializers.CharField(max_length=128, required=False, allow_blank=True)
     hye_pair_label = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    hye_concentration = serializers.CharField(max_length=64, required=False, allow_blank=True)
     notes = serializers.CharField(required=False, allow_blank=True)
     metadata = serializers.DictField(required=False)
 
@@ -4083,6 +4084,7 @@ class HyeRunHistoryView(APIView):
             start=start, end=end, time_from=time_from, time_to=time_to, tag=tag,
             concentration=request.query_params.get("concentration", ""),
             search=request.query_params.get("search", ""),
+            project_ids=None if is_admin(request.user) else accessible_project_ids(request.user),
         )
         return Response(payload)
 
@@ -5628,6 +5630,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     run.expected_filename = row["expected_filename"]
                     run.worklist_position = row["position"]
                     run.hye_pair_label = row.get("hye_pair_label", "")
+                    run.hye_concentration = row.get("hye_concentration", "")
                     run.metadata = {**(run.metadata or {}), **metadata, "expected_filename": row["expected_filename"]}
                     run.save(
                         update_fields=[
@@ -5640,6 +5643,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                             "expected_filename",
                             "worklist_position",
                             "hye_pair_label",
+                            "hye_concentration",
                             "metadata",
                             "updated_at",
                         ]
@@ -5648,6 +5652,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     entry.qc_program = row.get("qc_program", "")
                     entry.expected_filename = row["expected_filename"]
                     entry.hye_pair_label = row.get("hye_pair_label", "")
+                    entry.hye_concentration = row.get("hye_concentration", "")
                     entry.notes = row.get("notes", "")
                     entry.is_active = True
                     entry.metadata = {
@@ -5669,6 +5674,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                         expected_filename=row["expected_filename"],
                         worklist_position=row["position"],
                         hye_pair_label=row.get("hye_pair_label", ""),
+                        hye_concentration=row.get("hye_concentration", ""),
                         metadata={**metadata, "expected_filename": row["expected_filename"]},
                     )
                     entry = WorklistEntry.objects.create(
@@ -5679,6 +5685,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                         qc_program=row.get("qc_program", ""),
                         expected_filename=row["expected_filename"],
                         hye_pair_label=row.get("hye_pair_label", ""),
+                        hye_concentration=row.get("hye_concentration", ""),
                         is_active=True,
                         block_label=f"Block {math.ceil(row['position'] / 24)}",
                         notes=row.get("notes", ""),

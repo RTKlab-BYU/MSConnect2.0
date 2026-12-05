@@ -730,6 +730,7 @@ class Run(TimestampedModel):
     expected_filename = models.CharField(max_length=255, blank=True)
     worklist_position = models.PositiveIntegerField(blank=True, null=True)
     hye_pair_label = models.CharField(max_length=64, blank=True)
+    hye_concentration = models.CharField(max_length=64, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
 
     class Meta:
@@ -990,6 +991,7 @@ class WorklistEntry(TimestampedModel):
     is_active = models.BooleanField(default=True, db_index=True)
     injection_volume_ul = models.FloatField(blank=True, null=True)
     hye_pair_label = models.CharField(max_length=64, blank=True)
+    hye_concentration = models.CharField(max_length=64, blank=True)
     block_label = models.CharField(max_length=64, blank=True)
     notes = models.TextField(blank=True)
     metadata = models.JSONField(default=dict, blank=True)
@@ -1011,6 +1013,7 @@ class WorklistEntry(TimestampedModel):
         self.run.expected_filename = self.expected_filename
         self.run.worklist_position = self.position
         self.run.hye_pair_label = self.hye_pair_label
+        self.run.hye_concentration = self.hye_concentration
         self.run.save(
             update_fields=[
                 "file_role",
@@ -1018,6 +1021,7 @@ class WorklistEntry(TimestampedModel):
                 "expected_filename",
                 "worklist_position",
                 "hye_pair_label",
+                "hye_concentration",
                 "updated_at",
             ]
         )
@@ -1198,17 +1202,126 @@ class ProcessingJobArtifact(TimestampedModel):
         return f"{self.job_id} {self.artifact_type}"
 
 
+class HyeRunInfo(TimestampedModel):
+    """Durable HYE acquisition metadata, optionally linked to an MSConnect run."""
+
+    source_key = models.CharField(max_length=255, unique=True)
+    run = models.OneToOneField(Run, on_delete=models.SET_NULL, related_name="hye_run_info", blank=True, null=True)
+    processing_job = models.ForeignKey(ProcessingJob, on_delete=models.SET_NULL, related_name="hye_run_infos", blank=True, null=True)
+    worklist = models.ForeignKey(AcquisitionWorklist, on_delete=models.SET_NULL, related_name="hye_run_infos", blank=True, null=True)
+    sample_name = models.CharField(max_length=255)
+    hye_tag = models.CharField(max_length=16)
+    concentration = models.CharField(max_length=64, blank=True)
+    acquisition_timestamp = models.DateTimeField(blank=True, null=True)
+    file_path = models.TextField(blank=True)
+    batch_label = models.CharField(max_length=255, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        constraints = (
+            models.UniqueConstraint(fields=("sample_name", "hye_tag"), name="uniq_hye_sample_tag"),
+        )
+        indexes = (models.Index(fields=("hye_tag", "acquisition_timestamp"), name="hye_run_date_lookup"),)
+
+
 class HyeMatrixResult(TimestampedModel):
-    a_job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="+")
-    b_job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="+")
-    a_finished_at = models.DateTimeField()
-    b_finished_at = models.DateTimeField()
+    a_job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="+", blank=True, null=True)
+    b_job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="+", blank=True, null=True)
+    a_run_info = models.ForeignKey(HyeRunInfo, on_delete=models.CASCADE, related_name="as_hye_pair", blank=True, null=True)
+    b_run_info = models.ForeignKey(HyeRunInfo, on_delete=models.CASCADE, related_name="as_hye_pair_b", blank=True, null=True)
+    source_key = models.CharField(max_length=255, unique=True, blank=True, null=True)
+    legacy_pair_id = models.CharField(max_length=128, blank=True)
+    a_finished_at = models.DateTimeField(blank=True, null=True)
+    b_finished_at = models.DateTimeField(blank=True, null=True)
+    pair_label = models.CharField(max_length=64, blank=True)
+    concentration = models.CharField(max_length=64, blank=True)
+    acquisition_order = models.PositiveIntegerField(blank=True, null=True)
+    calculation_version = models.PositiveIntegerField(default=2)
+    target_profile = models.ForeignKey(
+        HyeTargetProfile,
+        on_delete=models.SET_NULL,
+        related_name="matrix_results",
+        blank=True,
+        null=True,
+    )
+    target_profile_snapshot = models.JSONField(default=dict, blank=True)
     result = models.JSONField()
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=("a_job", "b_job"), name="uniq_hye_matrix_job_pair"),
+            models.UniqueConstraint(
+                fields=("a_run_info", "b_run_info"),
+                condition=models.Q(a_run_info__isnull=False, b_run_info__isnull=False),
+                name="uniq_hye_matrix_run_pair",
+            ),
         ]
+
+
+class HyeMatrixAbundance(TimestampedModel):
+    """Persisted protein and peptide matrix values for an HYE processing job."""
+
+    job = models.ForeignKey(ProcessingJob, on_delete=models.CASCADE, related_name="hye_matrix_values", blank=True, null=True)
+    run_info = models.ForeignKey(HyeRunInfo, on_delete=models.CASCADE, related_name="matrix_values", blank=True, null=True)
+    matrix_type = models.CharField(max_length=16)
+    entity_id = models.TextField()
+    count_id = models.TextField()
+    abundance = models.FloatField(blank=True, null=True)
+    source_matrix = models.TextField(blank=True)
+    attributes = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        constraints = (
+            models.UniqueConstraint(fields=("job", "matrix_type", "entity_id"), name="uniq_hye_matrix_value_per_job"),
+            models.UniqueConstraint(
+                fields=("run_info", "matrix_type", "entity_id"),
+                condition=models.Q(run_info__isnull=False),
+                name="uniq_hye_matrix_value_per_run",
+            ),
+        )
+        indexes = (models.Index(fields=("job", "matrix_type", "count_id"), name="hye_matrix_count_lookup"),)
+
+
+class HyeProteinRatio(TimestampedModel):
+    """Per-protein HYEB/HYEA ratios retained for later graphing and review."""
+
+    result = models.ForeignKey(HyeMatrixResult, on_delete=models.CASCADE, related_name="protein_ratios")
+    row_number = models.PositiveIntegerField()
+    species = models.CharField(max_length=128)
+    protein_group = models.TextField(blank=True)
+    protein_accessions = models.TextField(blank=True)
+    genes = models.TextField(blank=True)
+    ratio = models.FloatField()
+    log2_ratio = models.FloatField(blank=True, null=True)
+    percent_error = models.FloatField(blank=True, null=True)
+
+    class Meta:
+        constraints = (
+            models.UniqueConstraint(fields=("result", "row_number"), name="uniq_hye_ratio_row_per_pair"),
+        )
+        indexes = (models.Index(fields=("result", "species"), name="hye_ratio_species_lookup"),)
+
+
+class HyePairStatistic(TimestampedModel):
+    """Persisted species-level statistics for one HYE A/B pair."""
+
+    result = models.ForeignKey(HyeMatrixResult, on_delete=models.CASCADE, related_name="pair_statistics")
+    species = models.CharField(max_length=128)
+    n_proteins = models.PositiveIntegerField()
+    min_ratio = models.FloatField()
+    q1_ratio = models.FloatField()
+    median_ratio = models.FloatField()
+    q3_ratio = models.FloatField()
+    max_ratio = models.FloatField()
+    iqr = models.FloatField()
+    mean_ratio = models.FloatField()
+    std_ratio = models.FloatField(blank=True, null=True)
+    cv_percentage = models.FloatField(blank=True, null=True)
+
+    class Meta:
+        constraints = (
+            models.UniqueConstraint(fields=("result", "species"), name="uniq_hye_statistic_per_pair_species"),
+        )
 
 
 class AnalysisBatch(TimestampedModel):

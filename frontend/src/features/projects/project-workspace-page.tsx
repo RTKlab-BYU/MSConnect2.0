@@ -64,6 +64,7 @@ type EditDraft = {
   fileRole: string;
   status: string;
   hyePairLabel: string;
+  hyeConcentration: string;
   notes: string;
 };
 
@@ -273,6 +274,7 @@ export default function ProjectWorkspacePage() {
           expected_filename: draft.expectedFilename,
           file_role: draft.fileRole,
           hye_pair_label: draft.hyePairLabel,
+          hye_concentration: draft.hyeConcentration,
           notes: draft.notes,
         });
       }
@@ -342,6 +344,7 @@ export default function ProjectWorkspacePage() {
       fileRole: row.run.file_role,
       status: row.run.status,
       hyePairLabel: row.run.hye_pair_label,
+      hyeConcentration: row.run.hye_concentration,
       notes: "",
     });
     setSelectedRunId(row.run.id);
@@ -910,6 +913,7 @@ export default function ProjectWorkspacePage() {
                 </Select>
               </label>
               <TextField label="HYE pair" value={editDraft.hyePairLabel} onChange={(hyePairLabel) => setEditDraft((current) => current && { ...current, hyePairLabel })} />
+              <TextField label="HYE concentration" value={editDraft.hyeConcentration} onChange={(hyeConcentration) => setEditDraft((current) => current && { ...current, hyeConcentration })} />
               <TextField label="Notes" value={editDraft.notes} onChange={(notes) => setEditDraft((current) => current && { ...current, notes })} />
               <div className="flex justify-end gap-2 border-t pt-3">
                 <Button type="button" variant="secondary" onClick={() => setEditDraft(null)}>Cancel</Button>
@@ -1394,7 +1398,10 @@ function WorklistPreview({
               <td className="px-3 py-2">{row.run_name || "-"}</td>
               <td className="px-3 py-2">
                 <Input className="w-40" aria-label={`Sample name for ${row.expected_filename}`} value={row.sample_name} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, sample_name: event.target.value }))} />
-                {row.file_role === "hye" ? <Input className="mt-1 w-40" aria-label={`HYE pair label for ${row.expected_filename}`} placeholder="HYE pair label" value={row.hye_pair_label ?? ""} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, hye_pair_label: event.target.value }))} /> : null}
+                {row.file_role === "hye" ? <>
+                  <Input className="mt-1 w-40" aria-label={`HYE pair label for ${row.expected_filename}`} placeholder="HYE pair label" value={row.hye_pair_label ?? ""} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, hye_pair_label: event.target.value }))} />
+                  <Input className="mt-1 w-40" aria-label={`HYE concentration for ${row.expected_filename}`} placeholder="Concentration (e.g. 10ng)" value={row.hye_concentration ?? ""} onChange={(event) => onRowChange(rowIndex, (current) => ({ ...current, hye_concentration: event.target.value }))} />
+                </> : null}
               </td>
               <td className="max-w-[260px] break-all px-3 py-2">{row.expected_filename}</td>
               <td className="px-3 py-2">

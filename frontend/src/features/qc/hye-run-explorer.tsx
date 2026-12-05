@@ -46,7 +46,7 @@ export function HyeRunExplorer() {
       <Card>
         <CardHeader>
           <CardTitle>HYE run history</CardTitle>
-          <CardDescription>Browse shared HYE acquisitions and paired protein-ratio health from the HYE analysis database.</CardDescription>
+          <CardDescription>Browse HYE acquisitions and saved pair statistics from MSConnect.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <div className="relative md:col-span-2">
@@ -124,7 +124,7 @@ export function HyeRunExplorer() {
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle>Generated HYE graphs</CardTitle>
-            <CardDescription>Plots saved from the HYE analysis database.</CardDescription>
+            <CardDescription>Plots refreshed from calculations permanently stored in MSConnect.</CardDescription>
           </div>
           <Button
             type="button"

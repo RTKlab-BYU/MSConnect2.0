@@ -11,6 +11,11 @@ from .models import (
     Experiment,
     Facility,
     FileMatchException,
+    HyeMatrixResult,
+    HyeMatrixAbundance,
+    HyePairStatistic,
+    HyeProteinRatio,
+    HyeRunInfo,
     HyeTargetProfile,
     IngestionFailure,
     Instrument,
@@ -63,6 +68,41 @@ class HyeTargetProfileAdmin(admin.ModelAdmin):
     list_display = ("name", "version", "active", "updated_at")
     search_fields = ("name", "version")
     list_filter = ("active",)
+
+
+@admin.register(HyeMatrixResult)
+class HyeMatrixResultAdmin(admin.ModelAdmin):
+    list_display = ("id", "pair_label", "concentration", "a_job", "b_job", "calculation_version", "updated_at")
+    search_fields = ("pair_label", "a_job__run__run_name", "b_job__run__run_name")
+    list_filter = ("calculation_version", "concentration")
+
+
+@admin.register(HyeRunInfo)
+class HyeRunInfoAdmin(admin.ModelAdmin):
+    list_display = ("sample_name", "hye_tag", "concentration", "run", "acquisition_timestamp", "worklist")
+    search_fields = ("sample_name", "file_path", "batch_label")
+    list_filter = ("hye_tag", "concentration")
+
+
+@admin.register(HyeMatrixAbundance)
+class HyeMatrixAbundanceAdmin(admin.ModelAdmin):
+    list_display = ("run_info", "job", "matrix_type", "entity_id", "count_id", "abundance")
+    search_fields = ("entity_id", "count_id", "job__run__run_name", "run_info__sample_name")
+    list_filter = ("matrix_type",)
+
+
+@admin.register(HyeProteinRatio)
+class HyeProteinRatioAdmin(admin.ModelAdmin):
+    list_display = ("result", "species", "protein_accessions", "ratio", "log2_ratio")
+    search_fields = ("protein_group", "protein_accessions", "genes")
+    list_filter = ("species",)
+
+
+@admin.register(HyePairStatistic)
+class HyePairStatisticAdmin(admin.ModelAdmin):
+    list_display = ("result", "species", "n_proteins", "median_ratio", "cv_percentage")
+    search_fields = ("species", "result__pair_label")
+    list_filter = ("species",)
 
 
 @admin.register(University)

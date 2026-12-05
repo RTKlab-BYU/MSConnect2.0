@@ -12,7 +12,8 @@ from core.models import UserRole
 from core.permissions import is_admin, user_role
 
 from . import config
-from .main import main
+from .core_graphs import generate_core_hye_graphs
+from .live import publish_ready_pairs
 
 
 HYE_GRAPHS = (
@@ -35,16 +36,10 @@ def _pipeline_summary(stage, result):
             "db_path": result["db_path"],
             "graph_paths": result["graph_paths"],
         }
-
-    analysis = result.get("analysis") or {}
     return {
         "stage": stage,
-        "combined_file": result["combined_file"],
-        "db_path": result["db_path"],
-        "output_dir": result["output_dir"],
-        "stored_matrix_rows": int(result["stored_matrix_rows"]),
-        "pair_count": len(analysis.get("sample_pairs") or []),
-        "protein_ratio_count": len(analysis.get("protein_ratios") or []),
+        "published_pairs": result[0],
+        "failed_pairs": result[1],
     }
 
 
@@ -63,16 +58,14 @@ class HyePipelineView(APIView):
         reset_db = request.data.get("reset_db", False)
         if not isinstance(reset_db, bool):
             raise ValidationError({"reset_db": "Expected a boolean."})
-        if reset_db and not is_admin(request.user):
-            raise PermissionDenied("Only administrators can reset the HYE analysis database.")
+        if reset_db:
+            raise ValidationError({"reset_db": "MSConnect HYE result tables are permanent and cannot be reset through this endpoint."})
 
         try:
-            result = main(
-                stage,
-                reset_db=reset_db,
-                start_time=request.data.get("start_time"),
-                end_time=request.data.get("end_time"),
-            )
+            if stage == "graphs":
+                result = generate_core_hye_graphs(config.OUTPUT_DIR)
+            else:
+                result = publish_ready_pairs()
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
             raise ValidationError({"hye": str(exc)}) from exc
 
