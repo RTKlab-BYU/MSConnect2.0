@@ -6199,8 +6199,6 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         if acquisition_output_path and ("\n" in acquisition_output_path or "\r" in acquisition_output_path or not re.match(r"^(?:[A-Za-z]:[\\/]|/)", acquisition_output_path)):
             raise ValidationError({"generator_metadata": {"acquisition_output_path": "Enter an absolute Windows or Linux acquisition folder."}})
         generator_request = bool(generator_metadata or request.data.get("instrument_configuration"))
-        if generator_metadata.get("source") == "worklist_generator" and not acquisition_output_path:
-            raise ValidationError({"generator_metadata": {"acquisition_output_path": "Set the instrument output folder for this worklist."}})
         safe_name = Path(workbook.name).name
         requested_worklist_name = str(request.data.get("worklist_name") or "generated-worklist")
         relative_output_directory = Path("generated-worklists") / str(project.id)
@@ -6830,7 +6828,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     "ms": data.get("ms_filename", ""),
                     "lc": data.get("lc_filename", ""),
                 },
-                **({"generator_metadata": data["generator_metadata"]} if data.get("generator_metadata") else {}),
+                **({"generator_metadata": {
+                    **((worklist.metadata or {}).get("generator_metadata") or {}),
+                    **data["generator_metadata"],
+                }} if data.get("generator_metadata") else {}),
                 "lc_worklist": {
                     "filename": data.get("lc_filename", ""),
                     "row_count": len(data.get("lc_rows", [])),

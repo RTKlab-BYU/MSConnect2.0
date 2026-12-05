@@ -177,7 +177,7 @@ export default function InstrumentConfigurationsPage() {
 
       {isAdmin ? (
         <Card>
-          <CardHeader><CardTitle>Register a facility instrument</CardTitle><CardDescription>Administrators maintain the instrument inventory. Facility managers can select registered instruments when they build LC-MS setups.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Register a facility instrument</CardTitle><CardDescription>To register a mass spectrometer without an LC, choose Type: MS. Save it on its own, then assign it to an acquisition agent below.</CardDescription></CardHeader>
           <CardContent>
             {facilities.length ? (
               <form className="grid gap-3 md:grid-cols-2 xl:grid-cols-4" onSubmit={submitInstrument}>
@@ -195,7 +195,7 @@ export default function InstrumentConfigurationsPage() {
       ) : null}
 
       <Card>
-        <CardHeader><CardTitle>Acquisition agent MS assignment</CardTitle><CardDescription>Each acquisition computer is assigned to the mass spectrometer it runs. LC setup and method are selected for the project or worklist and do not change the computer assignment.</CardDescription></CardHeader>
+        <CardHeader><CardTitle>Acquisition agent MS assignment</CardTitle><CardDescription>Choose the registered MS for each acquisition computer. LC instruments are not part of this assignment.</CardDescription></CardHeader>
         <CardContent className="grid gap-3">
           {acquisitionAgentsQuery.data?.results.length ? acquisitionAgentsQuery.data.results.map((agent) => (
             <AcquisitionAgentMsAssignment key={agent.id} agent={agent} instruments={instruments} canEdit={Boolean(isAdmin)} onSaved={() => queryClient.invalidateQueries({ queryKey: ["acquisition-agents"] })} />
@@ -204,10 +204,22 @@ export default function InstrumentConfigurationsPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader><CardTitle>Set up acquisition now, add LC metadata later</CardTitle><CardDescription>The acquisition computer only needs a mass spectrometer. An LC-MS setup is a separate metadata record.</CardDescription></CardHeader>
+        <CardContent>
+          <ol className="ml-5 grid list-decimal gap-2 text-sm text-muted-foreground">
+            <li>In Register a facility instrument, select Type: MS and register the mass spectrometer. No LC is required.</li>
+            <li>In Nodes &amp; compute, add an acquisition agent and select that MS, or assign the saved MS to an existing agent above.</li>
+            <li>In the project workspace, choose the MS. If there is no worklist, start a folder acquisition with the experiment name and folder path.</li>
+            <li>When the LC is known, register it as Type: LC. Add an LC-MS setup, pair that LC with the existing MS, and record the method. Select the setup when generating the next worklist to capture it with the acquisition metadata.</li>
+          </ol>
+        </CardContent>
+      </Card>
+
       <div className={isAdmin ? "grid items-start gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]" : "grid items-start gap-4"}>
         {isAdmin ? (
         <Card>
-          <CardHeader><CardTitle>{editingId ? "Edit LC-MS setup" : "Add an LC-MS setup"}</CardTitle><CardDescription>Admins maintain these LC method settings. Saved settings remain in place for projects and worklists until an admin changes them.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>{editingId ? "Edit LC-MS setup" : "Add an LC-MS setup"}</CardTitle><CardDescription>Add this later when the LC is known: register the LC as Type: LC, then select it here and pair it with the MS already assigned to the acquisition computer. Record the method and column details as acquisition metadata.</CardDescription></CardHeader>
           <CardContent>
             {facilities.length ? (
               <form className="grid gap-3" onSubmit={submitConfiguration}>
@@ -220,7 +232,7 @@ export default function InstrumentConfigurationsPage() {
                 <label className="grid gap-1.5 text-sm font-medium">Gradient<textarea className="min-h-20 rounded-md border border-input bg-background px-3 py-2 text-sm" value={draft.gradient_description} onChange={(event) => setDraft((current) => ({ ...current, gradient_description: event.target.value }))} /></label>
                 <label className="grid gap-1.5 text-sm font-medium">Ion source<Input value={draft.ion_source} onChange={(event) => setDraft((current) => ({ ...current, ion_source: event.target.value }))} /></label>
                 {editingId ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.active} onChange={(event) => setDraft((current) => ({ ...current, active: event.target.checked }))} /> Active for new acquisition worklists</label> : null}
-                {availableInstruments.length === 0 ? <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground">No active instruments are registered for this facility. An administrator must register its LC and MS instruments first.</p> : null}
+                {availableInstruments.length === 0 ? <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground">Register an LC and an MS before adding an LC-MS setup. Registering an MS for acquisition-agent assignment does not require an LC.</p> : null}
                 <div className="flex flex-wrap gap-2"><Button type="submit" disabled={saveMutation.isPending || !draft.facility}>{saveMutation.isPending ? "Saving…" : editingId ? "Save LC-MS setup" : "Add LC-MS setup"}</Button>{editingId ? <Button type="button" variant="secondary" onClick={() => { setEditingId(null); setDraft(emptyDraft); }}>Cancel edit</Button> : null}</div>
               </form>
             ) : <p className="text-sm text-muted-foreground">No facility is available in your access scope.</p>}

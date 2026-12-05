@@ -82,8 +82,9 @@ export default function WorklistGeneratorPage() {
   const [selectedExperimentId, setSelectedExperimentId] = useState("");
   const [newExperimentName, setNewExperimentName] = useState("Acquisition series 1");
   const [worklistName, setWorklistName] = useState("Acquisition 1");
-  const [acquisitionOutputPath, setAcquisitionOutputPath] = useState("");
   const [worklistNameTouched, setWorklistNameTouched] = useState(false);
+  const [worklistSaveMode, setWorklistSaveMode] = useState<"new" | "overwrite">("new");
+  const [overwriteWorklistId, setOverwriteWorklistId] = useState("");
   const [configurationId, setConfigurationId] = useState("");
   const [description, setDescription] = useState("");
   const [groupsText, setGroupsText] = useState("");
@@ -116,6 +117,10 @@ export default function WorklistGeneratorPage() {
     queryFn: () => fetchAcquisitions({ experiment: selectedExperiment!.id, page: 1, page_size: 500 }),
     enabled: Boolean(selectedExperiment),
   });
+  const overwriteableWorklists = (existingWorklistsQuery.data?.results ?? []).filter(
+    (worklist) => !worklist.frozen_at && !["acquiring", "complete"].includes(worklist.status),
+  );
+  const selectedOverwriteWorklist = overwriteableWorklists.find((worklist) => String(worklist.id) === overwriteWorklistId);
   const labQuery = useQuery({
     queryKey: queryKeys.lab(selectedProject?.lab ?? 0),
     queryFn: () => fetchLab(selectedProject!.lab),
@@ -168,6 +173,25 @@ export default function WorklistGeneratorPage() {
   }, [existingWorklistsQuery.data?.results, existingWorklistsQuery.isLoading, selectedExperiment, worklistNameTouched]);
 
   useEffect(() => {
+    if (worklistSaveMode !== "overwrite") return;
+    if (!overwriteableWorklists.some((worklist) => String(worklist.id) === overwriteWorklistId)) {
+      const firstAvailable = overwriteableWorklists[0];
+      setOverwriteWorklistId(firstAvailable ? String(firstAvailable.id) : "");
+      if (firstAvailable) {
+        setWorklistName(firstAvailable.name);
+        setWorklistNameTouched(true);
+        if (firstAvailable.configuration) setConfigurationId(String(firstAvailable.configuration));
+      }
+      return;
+    }
+    if (selectedOverwriteWorklist && worklistName !== selectedOverwriteWorklist.name) {
+      setWorklistName(selectedOverwriteWorklist.name);
+      setWorklistNameTouched(true);
+      if (selectedOverwriteWorklist.configuration) setConfigurationId(String(selectedOverwriteWorklist.configuration));
+    }
+  }, [overwriteWorklistId, overwriteableWorklists, selectedOverwriteWorklist, worklistName, worklistSaveMode]);
+
+  useEffect(() => {
     if (configurations.length && !configurations.some((configuration) => String(configuration.id) === configurationId)) {
       setConfigurationId(String(configurations[0].id));
     } else if (!configurations.length && configurationId) {
@@ -204,7 +228,6 @@ export default function WorklistGeneratorPage() {
       ...(configurationId && configurationId !== "none" ? { instrumentConfigurationId: Number(configurationId) } : {}),
       generatorMetadata: {
         source: "worklist_generator",
-        acquisition_output_path: acquisitionOutputPath.trim(),
         description,
         conditions: groups,
         project_id: Number(selectedProjectId),
@@ -247,7 +270,8 @@ export default function WorklistGeneratorPage() {
     setWorklistNameTouched(false);
     setMetadataFile(null);
     setPlateFile(null);
-    setAcquisitionOutputPath("");
+    setWorklistSaveMode("new");
+    setOverwriteWorklistId("");
     setError("");
   }
 
@@ -259,7 +283,8 @@ export default function WorklistGeneratorPage() {
     setWorklistName(`${base} ${next}`);
     setDescription("");
     setGroupsText("");
-    setAcquisitionOutputPath("");
+    setWorklistSaveMode("new");
+    setOverwriteWorklistId("");
     setMetadataFile(null);
     setPlateFile(null);
     setStage(0);
@@ -282,7 +307,7 @@ export default function WorklistGeneratorPage() {
       <Card>
         <CardHeader>
           <CardTitle>Project and acquisition</CardTitle>
-          <CardDescription>Choose the project, the experiment that groups acquisitions for analysis, and the managed LC-MS setup used for this worklist.</CardDescription>
+          <CardDescription>Choose the project and experiment, then create a new worklist or replace an editable one. The LC-MS setup is optional and can be added later.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <label className="grid min-w-0 gap-1 text-sm font-semibold">
@@ -311,14 +336,31 @@ export default function WorklistGeneratorPage() {
               </SelectContent>
             </Select>
           </label>
+          {selectedExperiment && (existingWorklistsQuery.data?.results.length ?? 0) > 0 ? <label className="grid min-w-0 gap-1 text-sm font-semibold">
+            Save action
+            <Select value={worklistSaveMode} onValueChange={(value) => {
+              const mode = value as "new" | "overwrite";
+              setWorklistSaveMode(mode);
+              if (mode === "new") {
+                setOverwriteWorklistId("");
+                setWorklistNameTouched(false);
+              }
+            }}>
+              <SelectTrigger aria-label="Worklist save action"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="new">Create a new worklist</SelectItem><SelectItem value="overwrite">Overwrite an existing worklist</SelectItem></SelectContent>
+            </Select>
+          </label> : null}
+          {worklistSaveMode === "overwrite" ? <label className="grid min-w-0 gap-1 text-sm font-semibold">
+            Worklist to overwrite
+            <Select value={overwriteWorklistId} onValueChange={setOverwriteWorklistId} disabled={!overwriteableWorklists.length}>
+              <SelectTrigger aria-label="Choose worklist to overwrite"><SelectValue placeholder="Select an editable worklist" /></SelectTrigger>
+              <SelectContent>{overwriteableWorklists.map((worklist) => <SelectItem key={worklist.id} value={String(worklist.id)}>{worklist.name} · revision {worklist.revision}</SelectItem>)}</SelectContent>
+            </Select>
+            {!overwriteableWorklists.length ? <span className="text-xs font-normal text-muted-foreground">No editable worklists are available. Acquiring or frozen worklists cannot be overwritten.</span> : <span className="text-xs font-normal text-muted-foreground">Saving replaces its planned entries and advances its revision.</span>}
+          </label> : null}
           <label className="grid min-w-0 gap-1 text-sm font-semibold">
             Worklist name
-            <Input value={worklistName} onChange={(event) => { setWorklistNameTouched(true); setWorklistName(event.target.value); }} placeholder="e.g. Acquisition 2" />
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2 xl:col-span-3">
-            LC-MS acquisition output folder
-            <Input required value={acquisitionOutputPath} onChange={(event) => setAcquisitionOutputPath(event.target.value)} placeholder="e.g. D:\\InstrumentData\\Project\\Acquisition 1" />
-            <span className="text-xs font-normal text-muted-foreground">Enter the folder the instrument software will write this worklist’s files to. The assigned acquisition agent reads this path from the server.</span>
+            <Input value={worklistName} disabled={worklistSaveMode === "overwrite"} onChange={(event) => { setWorklistNameTouched(true); setWorklistName(event.target.value); }} placeholder="e.g. Acquisition 2" />
           </label>
           {isNewExperiment ? (
             <label className="grid min-w-0 gap-1 text-sm font-semibold">
@@ -433,8 +475,8 @@ export default function WorklistGeneratorPage() {
             {error ? <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{error}</div> : null}
             {savedResult ? (
               <div className="grid gap-3 rounded-md border border-success/40 bg-success/5 p-4" role="status">
-                <div className="flex items-center gap-2 font-semibold text-success"><CheckCircle2 className="h-5 w-5" /> Worklist saved to {selectedProject?.code} · {activeExperimentName}</div>
-                <p className="text-sm text-muted-foreground">{savedResult.runs_imported} runs and {savedResult.samples_imported} tagged samples are stored with “{savedResult.worklist.name}”. This experiment keeps its acquisitions together for QC and analysis.</p>
+                <div className="flex items-center gap-2 font-semibold text-success"><CheckCircle2 className="h-5 w-5" /> Worklist {worklistSaveMode === "overwrite" ? "updated" : "saved"} to {selectedProject?.code} · {activeExperimentName}</div>
+                <p className="text-sm text-muted-foreground">{savedResult.runs_imported} runs and {savedResult.samples_imported} tagged samples are stored with “{savedResult.worklist.name}” at revision {savedResult.worklist.revision}. This experiment keeps its acquisitions together for QC and analysis.</p>
                 <div className="flex flex-wrap gap-2">
                   <Button type="button" variant="secondary" onClick={() => downloadCsv("ms")} disabled={Boolean(downloadBusy)}>{downloadBusy === "ms" ? "Downloading…" : "Download MS CSV"}</Button>
                   <Button type="button" variant="secondary" onClick={() => downloadCsv("lc")} disabled={Boolean(downloadBusy)}>{downloadBusy === "lc" ? "Downloading…" : "Download LC CSV"}</Button>
@@ -445,8 +487,8 @@ export default function WorklistGeneratorPage() {
             ) : null}
             <div className="flex justify-between gap-2">
               <Button type="button" variant="secondary" onClick={() => setStage(1)}>Back</Button>
-              <Button type="button" onClick={() => generateMutation.mutate()} disabled={!plateFile || !contextReady || !acquisitionOutputPath.trim() || generateMutation.isPending || Boolean(savedResult)}>
-                {generateMutation.isPending ? "Generating and saving…" : "Generate and save worklists"}
+              <Button type="button" onClick={() => generateMutation.mutate()} disabled={!plateFile || !contextReady || (worklistSaveMode === "overwrite" && !selectedOverwriteWorklist) || generateMutation.isPending || Boolean(savedResult)}>
+                {generateMutation.isPending ? "Generating and saving…" : worklistSaveMode === "overwrite" ? "Generate and overwrite worklist" : "Generate and save worklist"}
               </Button>
             </div>
           </CardContent>
