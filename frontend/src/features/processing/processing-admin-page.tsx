@@ -377,9 +377,12 @@ function JobProgress({ job }: { job: ProcessingJob }) {
     ? Math.max(0, Math.min(100, rawPercent))
     : null;
   const title = job.raw_file_filename || job.run_name || `Processing job ${job.id}`;
+  const samplePath = job.project_id && job.sample_id ? `/projects/${job.project_id}/samples/${job.sample_id}` : null;
   return <div className="min-w-0 border-t border-border/60 pt-2 first:border-t-0 first:pt-0">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      <span className="min-w-0 break-words text-xs font-semibold">{title}</span>
+      {job.raw_file_filename && samplePath
+        ? <Link className="min-w-0 break-all text-xs font-semibold text-primary underline decoration-dotted underline-offset-4 hover:text-primary/80" to={samplePath} title={`Open sample report for ${job.raw_file_filename}`}>{title}</Link>
+        : <span className="min-w-0 break-words text-xs font-semibold">{title}</span>}
       <span className="flex shrink-0 items-center gap-1 text-xs text-primary">
         {job.status === "running" ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Activity className="h-3.5 w-3.5" aria-hidden="true" />}{job.status}
       </span>
