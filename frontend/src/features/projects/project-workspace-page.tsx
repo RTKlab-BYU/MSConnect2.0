@@ -427,6 +427,16 @@ export default function ProjectWorkspacePage() {
   const referenceAssets = referenceAssetsQuery.data?.results ?? [];
   const selectedDiannPreset = diannPresets.find((preset) => String(preset.id) === selectedDiannPresetId);
   const fastaAssets = referenceAssets.filter((asset) => asset.active && (asset.asset_type.toLowerCase().includes("fasta") || asset.filename.toLowerCase().endsWith(".fasta") || asset.filename.toLowerCase().endsWith(".fa")));
+  const selectableFastaAssets = fastaAssets.filter((asset) => {
+    const path = asset.storage_path.replace(/\\/g, "/").toLowerCase();
+    const filename = asset.filename.toLowerCase();
+    const source = String(asset.metadata.source ?? "").toLowerCase();
+    const isHumanPresetFasta = path === DIANN_HUMAN_FASTA.toLowerCase();
+    const isRecentlyDownloadedUniProtFasta = source.includes("uniprot")
+      || filename.includes("up000005640_2026-11-11");
+    const isHyeFasta = filename.includes("hye");
+    return isHumanPresetFasta || (!isRecentlyDownloadedUniProtFasta && !isHyeFasta);
+  });
   const speclibAssets = referenceAssets.filter((asset) => asset.active && asset.asset_type === "spectral_library");
   const humanPairedSpeclib = speclibAssets.find((asset) => {
     const organisms = asset.metadata.paired_fasta_organisms;
@@ -451,10 +461,10 @@ export default function ProjectWorkspacePage() {
     const settings = preflightQuery.data.sample_type_presets.real_sample ?? preflightQuery.data.settings;
     setAdvancedSettings(JSON.stringify(settings ?? defaultDiannSettings, null, 2));
     const fastaPath = fastaPathFromSettings(settings);
-    const matchingAsset = fastaAssets.find((asset) => asset.storage_path.replace(/\\/g, "/").toLowerCase() === fastaPath.replace(/\\/g, "/").toLowerCase());
+    const matchingAsset = selectableFastaAssets.find((asset) => asset.storage_path.replace(/\\/g, "/").toLowerCase() === fastaPath.replace(/\\/g, "/").toLowerCase());
     const metadataOrganisms = preflightQuery.data.organisms;
     const inferredAssets = metadataOrganisms?.length
-      ? fastaAssets.filter((asset) => {
+      ? selectableFastaAssets.filter((asset) => {
         const organisms = organismsForReference(asset);
         return organisms.length === metadataOrganisms.length && metadataOrganisms.every((organism) => organisms.includes(organism));
       })
@@ -475,7 +485,7 @@ export default function ProjectWorkspacePage() {
         ? "human_speclib"
         : "custom",
     );
-  }, [diannTargetExperimentId, fastaAssets, humanPairedSpeclib, preflightQuery.data, projectId, referenceAssetsQuery.isLoading, speclibAssets]);
+  }, [diannTargetExperimentId, selectableFastaAssets, humanPairedSpeclib, preflightQuery.data, projectId, referenceAssetsQuery.isLoading, speclibAssets]);
 
   useEffect(() => {
     setRunPage(1);
@@ -660,7 +670,8 @@ export default function ProjectWorkspacePage() {
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("DIA-NN settings must be a JSON object.");
         baseSettings = parsed as Record<string, unknown>;
       }
-      const fasta = fastaAssets.find((asset) => String(asset.id) === fastaSelection);
+      const fasta = fastaAssets.find((asset) => String(asset.id) === fastaSelection)
+        ?? (fastaSelection === "saved-path" ? savedFastaAsset : undefined);
       const spectralLibrary = speclibAssets.find((asset) => String(asset.id) === speclibSelection);
       if (spectralLibrary && !fasta) {
         throw new Error("Choose a registered FASTA before pairing a spectral library with it.");
@@ -1264,7 +1275,7 @@ export default function ProjectWorkspacePage() {
                     const asset = fastaAssets.find((item) => String(item.id) === value);
                     const path = value === "saved-path" ? savedFastaPath : asset?.storage_path ?? "";
                     updateReferenceSetting("fasta", path, value);
-                  }}><SelectTrigger aria-label="Choose a FASTA"><SelectValue placeholder="Choose a FASTA" /></SelectTrigger><SelectContent><SelectItem value="none">No FASTA selected</SelectItem>{fastaSelection === "saved-path" && savedFastaPath ? <SelectItem value="saved-path">Saved FASTA path · {savedFastaFilename || savedFastaPath}</SelectItem> : null}{fastaAssets.map((asset) => <SelectItem key={asset.id} value={String(asset.id)}>{organismLabelForReference(asset)}</SelectItem>)}<SelectItem value="__add_fasta__">＋ Add FASTA…</SelectItem></SelectContent></Select>
+                  }}><SelectTrigger aria-label="Choose a FASTA"><SelectValue placeholder="Choose a FASTA" /></SelectTrigger><SelectContent><SelectItem value="none">No FASTA selected</SelectItem>{fastaSelection === "saved-path" && savedFastaPath ? <SelectItem value="saved-path">Saved FASTA path · {savedFastaFilename || savedFastaPath}</SelectItem> : null}{selectableFastaAssets.map((asset) => <SelectItem key={asset.id} value={String(asset.id)}>{organismLabelForReference(asset)}</SelectItem>)}<SelectItem value="__add_fasta__">＋ Add FASTA…</SelectItem></SelectContent></Select>
                 </label>
                 <label className="grid gap-1 text-sm font-medium">Spectral library
                   <Select value={speclibSelection} onValueChange={(value) => {

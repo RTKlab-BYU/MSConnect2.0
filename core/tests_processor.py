@@ -148,7 +148,9 @@ class ProcessorFailureDetectionTests(SimpleTestCase):
 
 class NextflowProcessorPreparationTests(SimpleTestCase):
     def test_nextflow_job_uses_selected_version_and_registers_parquet_report(self):
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, patch.dict(
+            "os.environ", {"NXF_WORK_DIR": str(Path(temp_dir) / "nextflow-work")}
+        ):
             execution = prepare_job_execution(
                 {
                     "id": 901,
@@ -185,6 +187,7 @@ class NextflowProcessorPreparationTests(SimpleTestCase):
                 "MSCONNECT_DIANN_RUNTIME": "host",
                 "MSCONNECT_DIANN_NEXTFLOW_WORKFLOW": workflow,
                 "MSCONNECT_DIANN_VERSION_CATALOG": catalog,
+                "NXF_WORK_DIR": str(Path(temp_dir) / "nextflow-work"),
             },
         ):
             execution = prepare_job_execution(
@@ -226,7 +229,9 @@ class NextflowProcessorPreparationTests(SimpleTestCase):
                 )
 
     def test_nextflow_library_builder_enables_generation_in_the_versioned_workflow(self):
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, patch.dict(
+            "os.environ", {"NXF_WORK_DIR": str(Path(temp_dir) / "nextflow-work")}
+        ):
             execution = prepare_job_execution(
                 {
                     "id": 903,

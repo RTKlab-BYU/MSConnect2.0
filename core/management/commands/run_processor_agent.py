@@ -247,8 +247,25 @@ class Command(BaseCommand):
                 )
                 renew_interval = max(15, int(getattr(settings, "MSCONNECT_PROCESSING_LEASE_SECONDS", 300) / 3))
                 next_renewal = time.monotonic() + renew_interval
+                live_log_enabled = (
+                    backend == "local"
+                    and str(execution.parameters.get("execution_mode") or "").lower() == "nextflow"
+                    and str(execution.parameters.get("adapter") or execution.parameters.get("required_engine") or "").lower()
+                    in {"diann", "dia-nn"}
+                )
+                live_log_state = {"offsets": {}, "sequence": 0}
+                next_log_upload = time.monotonic()
                 while process.poll() is None:
                     time.sleep(min(5, max(0.5, next_renewal - time.monotonic())))
+                    if live_log_enabled and time.monotonic() >= next_log_upload:
+                        self._upload_live_diann_logs(
+                            execution,
+                            client,
+                            job,
+                            agent_name=agent_name,
+                            state=live_log_state,
+                        )
+                        next_log_upload = time.monotonic() + 3
                     if process.poll() is not None:
                         break
                     if time.monotonic() >= next_renewal:
@@ -281,6 +298,14 @@ class Command(BaseCommand):
                             self.stderr.write(self.style.WARNING(f"heartbeat failed during job {job['id']}: {exc}"))
                         next_renewal = time.monotonic() + renew_interval
                 completed = type("Completed", (), {"returncode": process.wait()})()
+                if live_log_enabled:
+                    self._upload_live_diann_logs(
+                        execution,
+                        client,
+                        job,
+                        agent_name=agent_name,
+                        state=live_log_state,
+                    )
         finally:
             if temporary_spec:
                 temporary_spec.unlink(missing_ok=True)
@@ -430,6 +455,49 @@ class Command(BaseCommand):
             },
         )
         self.stdout.write(self.style.SUCCESS(f"completed job {job['id']}"))
+
+    def _upload_live_diann_logs(self, execution, client, job, *, agent_name: str, state: dict):
+        work_root = Path(
+            execution.env.get("NXF_WORK_DIR")
+            or (Path.home() / ".cache" / "nextflow" / "work")
+        ).expanduser()
+        try:
+            log_paths = sorted(work_root.rglob("diann.log"))
+        except OSError:
+            return
+
+        for log_path in log_paths:
+            key = str(log_path)
+            offset = int(state["offsets"].get(key, 0))
+            try:
+                with log_path.open("rb") as log_file:
+                    size = log_path.stat().st_size
+                    if size < offset:
+                        offset = 0
+                    log_file.seek(offset)
+                    data = log_file.read(40 * 1024)
+            except OSError:
+                continue
+            if not data:
+                continue
+
+            content = data.decode("utf-8", errors="replace")
+            if offset == 0:
+                content = f"\n--- DIA-NN task {log_path.parent.name} ---\n{content}"
+            sequence = int(state["sequence"]) + 1
+            try:
+                client.append_job_live_log(
+                    job["id"],
+                    node_name=agent_name,
+                    lease_token=job.get("lease_token", ""),
+                    sequence=sequence,
+                    content=content,
+                )
+            except AgentApiError as exc:
+                self.stderr.write(self.style.WARNING(f"live DIA-NN log upload failed for job {job['id']}: {exc}"))
+                return
+            state["offsets"][key] = offset + len(data)
+            state["sequence"] = sequence
 
     def _heartbeat(
         self,

@@ -47,11 +47,11 @@ const DIANN_PRESET_HYE_SPECLIB = "HYE w/ speclib";
 const DIANN_PRESET_FASTA_SEARCH = "DIA-NN FASTA search";
 const DIANN_PRESET_SMOKE = "DIA-NN smoke test";
 const DIANN_REFERENCE_ROOT = "/data/shared/reference-assets/diann-presets";
-const DEFAULT_FASTA_PATH = "/data/shared/reference-assets/fasta/6f/6f649d9224beabad4285cbed762455367f5d0387c0862bacd7314449c517f417_Homo_sapiens_UP000005640_2026-11-11.fasta";
 const HYE_FASTA_PATH = `${DIANN_REFERENCE_ROOT}/fasta/HYE_Apr_2024_uniprot-reviewed.fasta`;
 const HYE_SPECLIB_PATH = `${DIANN_REFERENCE_ROOT}/speclib/report-lib_HYE.speclib`;
 const HUMAN_FASTA_PATH = `${DIANN_REFERENCE_ROOT}/fasta/uniprot-reviewed_yes+taxonomy_9606_07052020.fasta`;
 const HUMAN_SPECLIB_PATH = `${DIANN_REFERENCE_ROOT}/speclib/report-lib_HUMAN.speclib`;
+const DEFAULT_FASTA_PATH = HUMAN_FASTA_PATH;
 const shieldHumanFastaPath = "/Volumes/T7_Shield/msconnect/shared/reference/human.fasta";
 const shieldHumanSpeclibPath = "/Volumes/T7_Shield/msconnect/shared/reference/human.speclib";
 const shieldHumanDemoRows = [
@@ -112,10 +112,10 @@ export default function ProjectsPage() {
   const [plateType, setPlateType] = useState<"96" | "384">("96");
   const [hyeInterval, setHyeInterval] = useState("10");
   const [instrumentConfiguration, setInstrumentConfiguration] = useState("none");
-  const [organisms, setOrganisms] = useState(["human", "yeast", "ecoli"]);
-  const [processingPreset, setProcessingPreset] = useState(DIANN_PRESET_FASTA_SEARCH);
+  const [organisms, setOrganisms] = useState(["human"]);
+  const [processingPreset, setProcessingPreset] = useState(DIANN_PRESET_HUMAN_SPECLIB);
   const [fastaPath, setFastaPath] = useState(DEFAULT_FASTA_PATH);
-  const [speclibPath, setSpeclibPath] = useState("");
+  const [speclibPath, setSpeclibPath] = useState(HUMAN_SPECLIB_PATH);
   const [fastaUploadName, setFastaUploadName] = useState("");
   const [speclibUploadName, setSpeclibUploadName] = useState("");
   const [fastaUploadFile, setFastaUploadFile] = useState<File | null>(null);
@@ -124,8 +124,8 @@ export default function ProjectsPage() {
   const [speclibReferenceAssetId, setSpeclibReferenceAssetId] = useState<number | null>(null);
   const [speclibScope, setSpeclibScope] = useState<"experiment" | "project">("experiment");
   const [speclibBuildRuns, setSpeclibBuildRuns] = useState("3");
-  const [diannVersion, setDiannVersion] = useState("2.0");
-  const [diannSettingsText, setDiannSettingsText] = useState(() => JSON.stringify(settingsForPreset(DIANN_PRESET_FASTA_SEARCH), null, 2));
+  const [diannVersion, setDiannVersion] = useState("2.7.0");
+  const [diannSettingsText, setDiannSettingsText] = useState(() => JSON.stringify(settingsForPreset(DIANN_PRESET_HUMAN_SPECLIB), null, 2));
   const [preflightPreview, setPreflightPreview] = useState<PreAcquisitionSetupPreflightResponse | null>(null);
   const [preflightError, setPreflightError] = useState("");
 
@@ -522,7 +522,7 @@ export default function ProjectsPage() {
                             </SelectContent>
                           </Select>
                           <p className="text-xs font-normal text-muted-foreground">
-                            HYE w/ speclib and Human w/ speclib use their saved library and matching FASTA. FASTA search is the temporary default and does not save a new speclib. Build creates one only when explicitly selected.
+                            Human w/ speclib is preselected with its saved FASTA and library. HYE w/ speclib uses the SCP HYE pair; QC/HYE runs use the global admin preset. Build creates a new library only when selected.
                           </p>
                         </label>
                       </div>

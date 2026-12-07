@@ -221,6 +221,13 @@ def prepare_job_execution(job_payload: dict, *, results_root: Path) -> PreparedJ
     env = os.environ.copy()
     for key, value in (parameters.get("env") or {}).items():
         env[str(key)] = _substitute_string(str(value), placeholders, field_name=f"env.{key}")
+    if str(parameters.get("execution_mode") or "").lower() == "nextflow":
+        attempt = int(job_payload.get("attempt_count") or 1)
+        configured_work_root = Path(
+            env.get("NXF_WORK_DIR") or "/mnt/c/MSConnect2/.nextflow-work"
+        ).expanduser()
+        env["NXF_WORK_DIR"] = str(configured_work_root / f"msconnect-job-{job_payload['id']}" / f"attempt-{attempt}")
+        Path(env["NXF_WORK_DIR"]).expanduser().mkdir(parents=True, exist_ok=True)
 
     working_dir_value = parameters.get("working_dir")
     working_dir = _resolve_working_dir(working_dir_value, results_dir=results_dir, placeholders=placeholders)

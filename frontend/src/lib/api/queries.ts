@@ -39,6 +39,7 @@ import type {
   PreAcquisitionSetupPreflightResponse,
   PreAcquisitionSetupResponse,
   ProcessingJob,
+  ProcessingJobLiveLog,
   ProcessingJobOverview,
   ProcessingNode,
   ProcessingNodeOverview,
@@ -98,6 +99,7 @@ export const queryKeys = {
   rawFileSpectrum: (id: number, spectrumId: string) => ["raw-files", id, "spectra", spectrumId] as const,
   rawFileChromatograms: (id: number) => ["raw-files", id, "chromatograms"] as const,
   processingJobs: (params: ListParams) => ["processing-jobs", params] as const,
+  processingJobLiveLog: (id: number) => ["processing-job", id, "live-log"] as const,
   processingJobsOverview: (params?: ListParams) => ["processing-jobs", "overview", params] as const,
   processingNodes: (params?: ListParams) => ["processing-nodes", params] as const,
   processingNodesOverview: (params?: ListParams) => ["processing-nodes", "overview", params] as const,
@@ -575,6 +577,10 @@ export function fetchRawFileChromatograms(id: number): Promise<ChromatogramsResp
 
 export function fetchProcessingJobs(params: ListParams): Promise<Paginated<ProcessingJob>> {
   return paginatedResource<ProcessingJob>("/processing-jobs/", { ordering: "-created_at", ...params });
+}
+
+export function fetchProcessingJobLiveLog(jobId: number): Promise<ProcessingJobLiveLog> {
+  return getResource<ProcessingJobLiveLog>(`/processing-jobs/${jobId}/live-log/`);
 }
 
 export function fetchProcessingJobsOverview(params?: ListParams): Promise<ProcessingJobOverview> {

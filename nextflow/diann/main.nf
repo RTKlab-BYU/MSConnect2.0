@@ -19,13 +19,16 @@ process DIANN_SEARCH {
     cpus params.threads as Integer
     time '72h'
     errorStrategy 'terminate'
+    stageInMode 'copy'
     publishDir params.results_dir, mode: 'copy', overwrite: true
 
     input:
     path raw_files
     val input_paths
+    val reference_source_path
     val reference_path
     val reference_type
+    val fasta_source_path
     val fasta_path
     val selected_version
     val selected_executable
@@ -48,14 +51,21 @@ process DIANN_SEARCH {
     path 'diann-workflow-manifest.json'
 
     script:
-    def inputArgs = input_paths.collect { "--f '${it.toString().replace("'", "'\\''")}'" }.join(' ')
+    def inputArgs = raw_files.collect { "--f '${it.toString().replace("'", "'\\''")}'" }.join(' ')
+    def quotePath = { value -> "'${value.toString().replace("'", "'\\''")}'" }
+    def localReference = new File(reference_path.toString()).name
+    def localFasta = fasta_path ? new File(fasta_path.toString()).name : ''
+    def referenceCopy = "cp -- ${quotePath(reference_source_path)} ${quotePath(localReference)}"
+    def fastaCopy = fasta_source_path && localFasta != localReference
+        ? "cp -- ${quotePath(fasta_source_path)} ${quotePath(localFasta)}"
+        : ''
     def referenceArgs = reference_type == 'library'
-        ? "--lib '${reference_path.toString().replace("'", "'\\''")}'" + (fasta_path ? " --fasta '${fasta_path.toString().replace("'", "'\\''")}' --fasta-search" : '')
-        : "--fasta '${reference_path.toString().replace("'", "'\\''")}' --fasta-search"
+        ? "--lib ${quotePath(localReference)}" + (localFasta ? " --fasta ${quotePath(localFasta)} --fasta-search" : '')
+        : "--fasta ${quotePath(localReference)} --fasta-search"
     def helper = reference_type == 'fasta' && build_library ? "python3 '${helper_path}' '${selected_executable}'" : "'${selected_executable}'"
-    def reserved = ['--f', '--out', '--lib', '--fasta', '--threads', '--fasta-search', '--gen-spec-lib', '--predictor', '--out-lib', '--individual-reports'] as Set
+    def reserved = ['--f', '--out', '--lib', '--fasta', '--threads', '--temp', '--fasta-search', '--gen-spec-lib', '--predictor', '--out-lib', '--individual-reports'] as Set
     def optionTokens = diann_options.collect { it.toString() }
-    def valueOptions = ['--f', '--out', '--lib', '--fasta', '--threads', '--out-lib'] as Set
+    def valueOptions = ['--f', '--out', '--lib', '--fasta', '--threads', '--temp', '--out-lib'] as Set
     def extraTokens = []
     optionTokens.eachWithIndex { option, index ->
         if (option in reserved || (index > 0 && optionTokens[index - 1] in valueOptions)) return
@@ -65,7 +75,10 @@ process DIANN_SEARCH {
     def libraryArgs = build_library ? '--gen-spec-lib --predictor --out-lib search-library.predicted.speclib' : ''
     """
     set -euo pipefail
-    ${helper} ${inputArgs} ${referenceArgs} ${libraryArgs} ${extraArgs} --out report.parquet --threads ${thread_count} > diann.log 2>&1
+    mkdir -p diann-temp
+    ${referenceCopy}
+    ${fastaCopy}
+    ${helper} ${inputArgs} ${referenceArgs} ${libraryArgs} ${extraArgs} --temp diann-temp --out report.parquet --threads ${thread_count} 2>&1 | tee diann.log
     test -s report.parquet
     python3 - <<'PY'
     import json, os, pathlib, subprocess
@@ -124,7 +137,9 @@ workflow {
         Channel.value(inputs),
         Channel.value(inputPaths),
         Channel.value(reference.toString()),
+        Channel.value(reference.toString()),
         Channel.value(referenceType),
+        Channel.value(params.fasta ? file(params.fasta).toString() : ''),
         Channel.value(params.fasta ? file(params.fasta).toString() : ''),
         Channel.value(params.diann_version.toString()),
         Channel.value(executable.toString()),

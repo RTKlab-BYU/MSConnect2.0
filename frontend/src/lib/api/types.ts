@@ -678,6 +678,14 @@ export type ProcessingJob = {
   updated_at: string;
 };
 
+export type ProcessingJobLiveLog = {
+  job_id: EntityId;
+  status: ProcessingJob["status"];
+  log: string;
+  updated_at: string | null;
+  sequence: number;
+};
+
 export type ProcessingJobArtifact = {
   id: EntityId;
   job: EntityId;

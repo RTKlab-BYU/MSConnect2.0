@@ -92,6 +92,7 @@ urlpatterns = [
     path("processing-jobs/claim-next/", api.ProcessingJobClaimView.as_view()),
     path("processing-jobs/<int:pk>/start/", api.ProcessingJobStartView.as_view()),
     path("processing-jobs/<int:pk>/renew/", api.ProcessingJobRenewView.as_view()),
+    path("agents/processing-jobs/<int:pk>/live-log/", api.ProcessingJobLiveLogView.as_view()),
     path("processing-jobs/<int:pk>/complete/", api.ProcessingJobCompleteView.as_view()),
     path("processing-jobs/<int:pk>/fail/", api.ProcessingJobFailView.as_view()),
     path("qc/overview/", api.QcOverviewView.as_view()),

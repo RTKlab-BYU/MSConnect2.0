@@ -1,6 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, BarChart3, Eye, FlaskConical, Loader2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -10,8 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { fetchCurrentUser, fetchProjectResearcherStatus, fetchRunSummary, queryKeys } from "@/lib/api/queries";
-import type { ProjectResearcherRun, RunSummary } from "@/lib/api/types";
+import { fetchCurrentUser, fetchProcessingJobLiveLog, fetchProjectResearcherStatus, fetchRunSummary, queryKeys } from "@/lib/api/queries";
+import type { ProcessingJob, ProjectResearcherRun, RunSummary } from "@/lib/api/types";
 import { formatBytes, formatDate } from "@/lib/format";
 import { isOperatorRole } from "@/lib/ui-surface";
 import { getResource } from "@/lib/api/client";
@@ -33,7 +33,7 @@ export default function SampleReportPage() {
     queryKey: queryKeys.projectResearcherStatus(projectId),
     queryFn: () => fetchProjectResearcherStatus(projectId),
     enabled: Number.isFinite(projectId),
-    refetchInterval: 30_000,
+    refetchInterval: 5_000,
   });
   const currentUserQuery = useQuery({
     queryKey: queryKeys.currentUser(),
@@ -67,6 +67,11 @@ export default function SampleReportPage() {
   const allArtifacts = sampleRuns.flatMap((item) => item.summary?.artifacts ?? []);
   const allRawFiles = sampleRuns.flatMap((item) => item.summary?.raw_files ?? (item.row.raw_file ? [item.row.raw_file] : []));
   const allDerivatives = sampleRuns.flatMap((item) => item.summary?.derivatives ?? []);
+  const diannJobsWithLogs = sampleRows
+    .map((row) => row.processing_job)
+    .filter((job): job is ProcessingJob =>
+      Boolean(job && ["assigned", "running", "failed"].includes(job.status) && ["diann", "dia-nn"].includes(job.required_engine.toLowerCase())),
+    );
 
   if (statusQuery.isLoading) {
     return (
@@ -230,6 +235,8 @@ export default function SampleReportPage() {
           </div>
         </CardContent>
       </Card>
+
+      {diannJobsWithLogs.map((job) => <LiveDiannLog key={job.id} job={job} />)}
 
       <section className="grid gap-4 xl:grid-cols-2">
         <Card>
@@ -407,6 +414,45 @@ export default function SampleReportPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+function LiveDiannLog({ job }: { job: ProcessingJob }) {
+  const logQuery = useQuery({
+    queryKey: queryKeys.processingJobLiveLog(job.id),
+    queryFn: () => fetchProcessingJobLiveLog(job.id),
+    refetchInterval: ["assigned", "running"].includes(job.status) ? 2_000 : false,
+  });
+  const logElement = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    const element = logElement.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [logQuery.data?.sequence]);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{["assigned", "running"].includes(job.status) ? "Live DIA-NN log" : "DIA-NN log"}</CardTitle>
+        <CardDescription>{job.run_name} · {job.node_name || "waiting for worker"} · job {job.id}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {logQuery.isError ? (
+          <div className="text-sm text-destructive">The live DIA-NN log is unavailable.</div>
+        ) : (
+          <pre ref={logElement} className="max-h-[32rem] min-h-32 overflow-auto rounded-md border bg-background p-3 font-mono text-xs leading-5 whitespace-pre-wrap break-words">
+            {logQuery.data?.log || (
+              job.status === "assigned"
+                ? "Waiting for a processor to start DIA-NN…"
+                : job.status === "failed"
+                  ? "No live DIA-NN log was received for this attempt."
+                  : "Waiting for DIA-NN log output…"
+            )}
+          </pre>
+        )}
+        {logQuery.data?.updated_at ? <div className="mt-2 text-right text-xs text-muted-foreground">Updated {formatDate(logQuery.data.updated_at)}</div> : null}
+      </CardContent>
+    </Card>
   );
 }
 

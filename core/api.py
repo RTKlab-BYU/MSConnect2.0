@@ -35,7 +35,7 @@ from django.utils.text import slugify
 from rest_framework import filters, pagination, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -1000,6 +1000,10 @@ class ProcessingJobSerializer(BaseSerializer):
         model = ProcessingJob
         fields = "__all__"
 
+    def get_field_names(self, declared_fields, info):
+        excluded = {"live_log", "live_log_sequence", "live_log_updated_at"}
+        return [name for name in super().get_field_names(declared_fields, info) if name not in excluded]
+
     def get_required_engine(self, obj):
         return _required_engine_for_job(obj)
 
@@ -1656,6 +1660,53 @@ def _resolve_results_path(path_value: str | None) -> Path | None:
     return candidate
 
 
+def _map_processor_storage_path(path_value: str | None, node) -> str | None:
+    """Translate a processor's shared-mount path into the server mount namespace."""
+    if not path_value:
+        return path_value
+    candidate = Path(path_value).expanduser()
+    if not candidate.is_absolute():
+        return path_value
+
+    node_settings = node.settings if isinstance(node.settings, dict) else {}
+    root_pairs = (
+        ("results_root", settings.RESULTS_ROOT),
+        ("raw_file_storage_root", settings.RAW_FILE_STORAGE_ROOT),
+        ("processor_shared_storage_root", settings.PROCESSOR_SHARED_STORAGE_ROOT),
+    )
+    resolved_candidate = candidate.resolve()
+    for setting_name, server_root_value in root_pairs:
+        processor_root_value = str(node_settings.get(setting_name) or "").strip()
+        if not processor_root_value:
+            continue
+        processor_root = Path(processor_root_value).expanduser()
+        if not processor_root.is_absolute() or processor_root == Path("/"):
+            continue
+        try:
+            relative_path = resolved_candidate.relative_to(processor_root.resolve())
+        except ValueError:
+            continue
+        return str((Path(server_root_value).resolve() / relative_path).resolve())
+    return path_value
+
+
+def _canonical_processor_engine(value: str) -> str:
+    engine = str(value or "").strip().lower().split(":", 1)[0].strip()
+    return "diann" if engine == "dia-nn" else engine
+
+
+def _map_processor_path_items(items, node):
+    if not isinstance(items, list):
+        return items
+    mapped = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("path"):
+            mapped.append(item)
+            continue
+        mapped.append({**item, "path": _map_processor_storage_path(str(item["path"]), node)})
+    return mapped
+
+
 def _managed_storage_roots() -> tuple[Path, ...]:
     return (
         Path(settings.RESULTS_ROOT).resolve(),
@@ -2307,6 +2358,9 @@ def _engine_aliases(engine: str) -> set[str]:
 
 
 def _node_can_run_job(node: ProcessingNode, job: ProcessingJob) -> bool:
+    preferred_node_name = str((job.metadata or {}).get("preferred_node_name") or "").strip()
+    if preferred_node_name and preferred_node_name.casefold() != node.name.casefold():
+        return False
     required_engine = _required_engine_for_job(job)
     if not required_engine:
         return True
@@ -2699,8 +2753,12 @@ class AgentHeartbeatView(AgentApiView):
                 raise ValidationError({"node_type": "Processor node_type must be a short engine identifier."})
             if authenticated_name:
                 provisioned = ProcessingNode.objects.filter(name=authenticated_name).only("node_type").first()
-                if provisioned and node_type != provisioned.node_type:
-                    raise PermissionDenied("The processor engine must match its provisioned engine type.")
+                if provisioned:
+                    if _canonical_processor_engine(node_type) != _canonical_processor_engine(provisioned.node_type):
+                        raise PermissionDenied(
+                            f"Processor engine '{node_type}' must match provisioned engine type '{provisioned.node_type}'."
+                        )
+                    node_type = provisioned.node_type
         elif node_type != agent_role:
             raise ValidationError({"node_type": "node_type must match the authenticated agent role."})
 
@@ -3119,7 +3177,8 @@ python3 -m venv "$HOME/.venvs/msconnect"
 cd "$repo_dir"
 
 env_file="$HOME/.config/msconnect/diann-worker.env"
-install -d -m 700 "$(dirname "$env_file")" "$HOME/.cache/nextflow/work"
+install -d -m 700 "$(dirname "$env_file")"
+mkdir -p "$repo_dir/.nextflow-work"
 umask 077
 read -r -s -p "Paste the one-time processor key shown in MSConnect: " processor_token; printf '\\n'
 cat > "$env_file" <<'MSCONNECT_ENV'
@@ -3140,7 +3199,7 @@ MSCONNECT_DIANN_SEARCH_ROOTS=C:\\DIA-NN
 MSCONNECT_ENV
 printf 'MSCONNECT_AGENT_TOKEN=%s\\n' "$processor_token" >> "$env_file"; unset processor_token
 printf 'MSCONNECT_PYTHON=%s\\n' "$HOME/.venvs/msconnect/bin/python" >> "$env_file"
-printf 'NXF_WORK_DIR=%s\\n' "$HOME/.cache/nextflow/work" >> "$env_file"
+printf 'NXF_WORK_DIR=%s\\n' "$repo_dir/.nextflow-work" >> "$env_file"
 printf 'NXF_VER=%s\\n' "$nextflow_version" >> "$env_file"
 chmod 600 "$env_file"
 export PATH="$HOME/.local/bin:$PATH"
@@ -3698,8 +3757,11 @@ class ProcessingJobStartView(AgentApiView):
         job.started_at = timezone.now()
         job.finished_at = None
         job.error_message = ""
+        job.live_log = ""
+        job.live_log_sequence = 0
+        job.live_log_updated_at = None
         job.lease_expires_at = timezone.now() + timedelta(seconds=settings.MSCONNECT_PROCESSING_LEASE_SECONDS)
-        job.save(update_fields=["status", "started_at", "finished_at", "error_message", "lease_expires_at", "updated_at"])
+        job.save(update_fields=["status", "started_at", "finished_at", "error_message", "live_log", "live_log_sequence", "live_log_updated_at", "lease_expires_at", "updated_at"])
         if job.analysis_batch_id and job.analysis_batch.status == AnalysisBatchStatus.QUEUED:
             job.analysis_batch.status = AnalysisBatchStatus.RUNNING
             job.analysis_batch.save(update_fields=["status", "updated_at"])
@@ -3753,9 +3815,9 @@ class ProcessingJobCompleteView(ProcessingJobStartView):
 
         is_experiment_rollup = (job.metadata or {}).get("job_kind") == "experiment_rollup"
 
-        protein_table = _resolve_results_path(request.data.get("protein_table_path"))
-        peptide_table = _resolve_results_path(request.data.get("peptide_table_path"))
-        log_path = _resolve_results_path(request.data.get("log_path"))
+        protein_table = _resolve_results_path(_map_processor_storage_path(request.data.get("protein_table_path"), node))
+        peptide_table = _resolve_results_path(_map_processor_storage_path(request.data.get("peptide_table_path"), node))
+        log_path = _resolve_results_path(_map_processor_storage_path(request.data.get("log_path"), node))
         delimiter = request.data.get("delimiter") or None
 
         result_summary = None
@@ -3787,7 +3849,10 @@ class ProcessingJobCompleteView(ProcessingJobStartView):
             stats_payload.setdefault("peptide_quant_count", result_summary.get("peptide_quant_rows", 0))
             stats_payload.setdefault("peptide_identification_count", result_summary.get("peptide_ident_rows", 0))
 
-        derivative_records = _record_job_derivatives(job, request.data.get("derivatives"))
+        derivative_records = _record_job_derivatives(
+            job,
+            _map_processor_path_items(request.data.get("derivatives"), node),
+        )
         if derivative_records:
             metadata["derivatives"] = [
                 {
@@ -3812,7 +3877,7 @@ class ProcessingJobCompleteView(ProcessingJobStartView):
                 for key, value in _spectrum_index_counts(index_payload).items():
                     stats_payload.setdefault(key, value)
 
-        explicit_artifacts = request.data.get("artifacts") or []
+        explicit_artifacts = _map_processor_path_items(request.data.get("artifacts") or [], node)
         artifact_records = _record_job_artifacts(
             job,
             _auto_artifact_payloads(protein_table=protein_table, peptide_table=peptide_table, log_path=log_path)
@@ -4002,7 +4067,7 @@ class ProcessingJobFailView(ProcessingJobStartView):
         if not error_message:
             raise ValidationError({"error_message": "error_message is required."})
 
-        log_path = _resolve_results_path(request.data.get("log_path"))
+        log_path = _resolve_results_path(_map_processor_storage_path(request.data.get("log_path"), node))
         stats_payload = _ensure_dict(request.data.get("stats"), field_name="stats")
         job.status = ProcessingStatus.FAILED
         job.finished_at = timezone.now()
@@ -4062,6 +4127,36 @@ class ProcessingJobFailView(ProcessingJobStartView):
         node.last_heartbeat_at = timezone.now()
         node.save(update_fields=["status", "last_heartbeat_at", "updated_at"])
         return Response(ProcessingJobSerializer(job).data, status=status.HTTP_200_OK)
+
+
+class ProcessingJobLiveLogView(ProcessingJobStartView):
+    max_chunk_bytes = 48 * 1024
+    max_log_characters = 250_000
+
+    def post(self, request, pk):
+        job = self._get_job(pk)
+        node = self._resolve_assigned_node(request, job)
+        if job.status not in {ProcessingStatus.ASSIGNED, ProcessingStatus.RUNNING}:
+            raise ValidationError({"status": "Only assigned or running processor jobs can upload live logs."})
+
+        content = str(request.data.get("content") or "").replace("\x00", "")
+        try:
+            sequence = int(request.data.get("sequence"))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"sequence": "A positive log sequence is required."}) from exc
+        if sequence < 1:
+            raise ValidationError({"sequence": "A positive log sequence is required."})
+        if len(content.encode("utf-8")) > self.max_chunk_bytes:
+            raise ValidationError({"content": f"Live log chunks must be no larger than {self.max_chunk_bytes} bytes."})
+
+        if content and sequence > job.live_log_sequence:
+            job.live_log = f"{job.live_log}{content}"[-self.max_log_characters :]
+            job.live_log_sequence = sequence
+            job.live_log_updated_at = timezone.now()
+            job.save(update_fields=["live_log", "live_log_sequence", "live_log_updated_at", "updated_at"])
+        node.last_heartbeat_at = timezone.now()
+        node.save(update_fields=["last_heartbeat_at", "updated_at"])
+        return Response({"job_id": job.id, "sequence": job.live_log_sequence}, status=status.HTTP_200_OK)
 
 
 class AuthenticatedModelViewSet(viewsets.ModelViewSet):
@@ -7553,7 +7648,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
 
     def _next_quick_start_code(self, title):
         prefix = _filename_token(title)[:12] or "PROJECT"
-        today = timezone.now().strftime("%y%m%d")
+        today = timezone.localdate().strftime("%y%m%d")
         base = f"{prefix}-{today}"
         candidate = base
         index = 1
@@ -9197,7 +9292,7 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
             | Q(experiment__project_id__in=project_ids)
         ).distinct()
 
-    @action(detail=True, methods=["post"], url_path="pair-fasta")
+    @action(detail=True, methods=["post"], url_path="pair-fasta", parser_classes=(JSONParser,))
     def pair_fasta(self, request, pk=None):
         """Record which FASTA a spectral library was generated or selected for."""
         library = self.get_object()
@@ -9846,6 +9941,19 @@ class ProcessingJobViewSet(AuthenticatedModelViewSet):
                 )
             )
         return queryset
+
+    @action(detail=True, methods=["get"], url_path="live-log")
+    def live_log(self, request, pk=None):
+        job = self.get_object()
+        return Response(
+            {
+                "job_id": job.id,
+                "status": job.status,
+                "log": job.live_log,
+                "updated_at": job.live_log_updated_at,
+                "sequence": job.live_log_sequence,
+            }
+        )
 
     @action(detail=False, methods=["get"])
     def overview(self, request):

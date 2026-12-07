@@ -80,6 +80,18 @@ class AgentApiClient:
     def renew_job(self, job_id: int, *, node_name: str, lease_token: str):
         return self._request("POST", f"/processing-jobs/{job_id}/renew/", {"node_name": node_name, "lease_token": lease_token})
 
+    def append_job_live_log(self, job_id: int, *, node_name: str, lease_token: str, sequence: int, content: str):
+        return self._request(
+            "POST",
+            f"/agents/processing-jobs/{job_id}/live-log/",
+            {
+                "node_name": node_name,
+                "lease_token": lease_token,
+                "sequence": sequence,
+                "content": content,
+            },
+        )
+
     def complete_job(self, job_id: int, payload: dict):
         body = {"node_name": payload.pop("node_name")}
         body["lease_token"] = payload.pop("lease_token", "")

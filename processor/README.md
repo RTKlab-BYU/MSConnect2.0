@@ -22,6 +22,10 @@ log, and workflow manifest as job artifacts.
   local checkout, even when the server pipeline contains Docker paths such as
   `/opt/msconnect/...`. The approved version catalog and raw, reference, and
   results files remain on the shared mounts.
+- Keep `NXF_WORK_DIR` on the worker's local Windows drive, for example
+  `/mnt/c/MSConnect2/.nextflow-work`. `stageInMode 'copy'` stages each RAW file
+  there so Windows DIA-NN can read it and write its sidecar files. A task copy
+  under the WSL Linux home can trigger a `ThermoRaw` metadata exception.
 - Inventory scanning reads executable metadata; it does not launch additional
   DiaNN GUI processes. The scheduled processor task starts PowerShell hidden,
   so it does not leave a terminal window over the operator's desktop.
@@ -47,6 +51,9 @@ log, and workflow manifest as job artifacts.
    workflow path, shared catalog, and mount paths. Set
    `MSCONNECT_DIANN_SEARCH_ROOTS=C:\DIA-NN` if DIA-NN is installed under that
    directory, then run `discover` and `check` from the repo root.
+   Confirm the Windows host has .NET SDK 8.0.407 or later with
+   `powershell.exe -NoProfile -Command "dotnet --list-sdks"`; DIA-NN uses this
+   SDK for Thermo RAW reading.
 4. Add approved Windows executable entries to the shared
    `/mnt/msconnect/shared/nextflow/diann/versions.json`. Use the WSL path to
    each executable and set `conda_env` to `null`. The catalog remains the

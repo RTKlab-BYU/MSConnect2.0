@@ -62,6 +62,16 @@ def check(project_dir: Path) -> None:
     if configured_python and not Path(configured_python).is_file():
         problems.append(f"MSCONNECT_PYTHON does not exist: {configured_python}")
 
+    work_root = Path(os.environ.get("NXF_WORK_DIR") or "/mnt/c/MSConnect2/.nextflow-work").expanduser()
+    if runtime == "host":
+        try:
+            work_root.mkdir(parents=True, exist_ok=True)
+            probe = work_root / ".msconnect-write-check"
+            probe.write_text("ok", encoding="ascii")
+            probe.unlink()
+        except OSError as exc:
+            problems.append(f"NXF_WORK_DIR must be writable local Windows-drive storage: {work_root} ({exc})")
+
     workflow = Path(os.environ.get("MSCONNECT_DIANN_NEXTFLOW_WORKFLOW", ""))
     catalog_path = Path(os.environ.get("MSCONNECT_DIANN_VERSION_CATALOG", ""))
     version = os.environ.get("MSCONNECT_DIANN_VERSION", "")
@@ -107,6 +117,7 @@ def check(project_dir: Path) -> None:
     print(f"  API: {os.environ['MSCONNECT_API_BASE_URL']}")
     print(f"  DIA-NN: {version}")
     print(f"  Runtime: {runtime}")
+    print(f"  NXF_WORK_DIR: {work_root}")
     for installation in discover_windows_diann_installations():
         print(f"  Windows DIA-NN {installation['version']}: {installation.get('wsl_executable') or installation['windows_executable']}")
     print(f"  Workflow: {workflow}")
