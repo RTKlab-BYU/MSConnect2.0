@@ -51,7 +51,7 @@ Linux DIA-NN workers consume mzML for Thermo `.raw` acquisitions. With `MSCONNEC
 
 Reference FASTA and SPECLIB uploads from project setup are stored under `PROCESSOR_SHARED_STORAGE_ROOT/reference-assets/`, content-addressed by checksum, and shared by workers. An uploaded reference is attached to the project or experiment; the analysis batch snapshots its checksum and verifies that the referenced file still exists before queuing.
 
-Local-backend DIA-NN jobs use the site-enforced `MSCONNECT_LOCAL_DIANN_THREADS` value (default `6`) when the API assigns a job to a processor. This applies to saved worklist plans and reanalysis snapshots. Slurm-backend jobs keep the thread count in their own job settings so local CPU policy does not constrain HPC allocations.
+Local-backend DIA-NN jobs use the `DIA-NN threads per job` value configured on the processor node that claims the job (default `8`, allowed range `1–128`). This node setting replaces the thread count in a saved project preset while the job runs, so each machine can use its own CPU capacity. Slurm-backend jobs retain the thread count in their batch settings.
 
 ## BYU Slurm Executor
 
@@ -361,7 +361,7 @@ Legacy pipelines can continue using `parameters.command`. New pipelines should p
   "fasta": "/data/reference/project.fasta",
   "tags": {
     "performance": {
-      "threads": 8
+      "temp": "/scratch/diann"
     },
     "experimental": {
       "q_value": 0.01,
@@ -371,7 +371,7 @@ Legacy pipelines can continue using `parameters.command`. New pipelines should p
 }
 ```
 
-For DIA-NN lanes, keep `tags.performance` site-managed and reserve `tags.experimental` for researcher-selected analysis options. Pin `required_engine_version` to the site-approved worker version so job claiming stays aligned with the container image. The admin dashboard can store site defaults in `deployment_settings.metadata.diann.performance_tags`.
+For DIA-NN lanes, keep `tags.performance.temp` site-managed and use the processor node's `diann_threads` setting for local thread allocation. The node setting replaces any legacy thread value in a saved preset. Reserve `tags.experimental` for researcher-selected analysis options. Pin `required_engine_version` to the site-approved worker version so job claiming stays aligned with the container image. The admin dashboard can store the site temporary path in `deployment_settings.metadata.diann.performance_tags`.
 
 ```json
 {

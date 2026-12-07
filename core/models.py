@@ -1203,6 +1203,7 @@ class ProcessingNode(TimestampedModel):
     reported_release = models.CharField(max_length=128, blank=True)
     release_status = models.CharField(max_length=32, default="unknown")
     release_error = models.TextField(blank=True)
+    diann_threads = models.PositiveSmallIntegerField(default=8)
     last_heartbeat_at = models.DateTimeField(blank=True, null=True)
     settings = models.JSONField(default=dict, blank=True)
     metadata = models.JSONField(default=dict, blank=True)

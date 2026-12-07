@@ -711,6 +711,7 @@ export type ProcessingNode = {
   name: string;
   node_type: string;
   status: "offline" | "idle" | "busy" | "error";
+  diann_threads: number;
   container_image: string;
   endpoint_url: string;
   last_heartbeat_at: string | null;
@@ -794,6 +795,7 @@ export type DiannPreflightResponse = {
   reference_assets: Record<string, unknown>;
   sample_type_presets: Record<string, Record<string, unknown>>;
   sample_type_preset_refs: Record<string, EntityId>;
+  sample_type_preset_names: Record<string, string>;
   settings: Record<string, unknown>;
   performance_tags: Record<string, unknown>;
   experimental_tags: Record<string, unknown>;
@@ -1099,6 +1101,17 @@ export type ProjectResearcherRun = {
   };
 };
 
+export type PlannedProcessingGroup = {
+  file_role: string;
+  sample_type: string;
+  qc_program: string;
+  qc_standard: string;
+  tags: Record<string, string>;
+  preset_name: string;
+  planned_count: number;
+  uploaded_count: number;
+};
+
 export type ProjectResearcherStatus = {
   project: Project;
   summary: ProjectSummary;
@@ -1110,6 +1123,7 @@ export type ProjectResearcherStatus = {
     missing_raw_files: number;
   };
   runs: ProjectResearcherRun[];
+  planned_processing_groups: PlannedProcessingGroup[];
 };
 
 export type FindingsWorkspace = {

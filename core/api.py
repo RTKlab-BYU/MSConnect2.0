@@ -933,6 +933,11 @@ class ProcessingNodeSerializer(BaseSerializer):
         fields.pop("agent_token_hash", None)
         return fields
 
+    def validate_diann_threads(self, value):
+        if value < 1 or value > 128:
+            raise serializers.ValidationError("Set DIA-NN threads between 1 and 128.")
+        return value
+
     def get_ip_address(self, obj):
         return (obj.metadata or {}).get("ip_address") or (obj.metadata or {}).get("remote_addr") or ""
 
@@ -1980,6 +1985,8 @@ def _queue_processing_job_for_raw_file(raw_file: RawFile) -> ProcessingJob | Non
         RunFileRole.PRTC,
         RunFileRole.PQ500,
         RunFileRole.LIBRARY,
+        RunFileRole.BLANK,
+        RunFileRole.TRUE_BLANK,
     }
     if raw_file.file_role not in processable_roles:
         return None
@@ -2372,6 +2379,51 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
         # allowing this pipeline's workflow settings to reach the processor.
         if str((job.pipeline.parameters or {}).get("execution_mode") or "").lower() == "nextflow":
             pipeline_parameters = {**worklist_parameters, **job.pipeline.parameters}
+    if worklist_entry and not job.analysis_batch_id and _required_engine_for_job(job) in {"diann", "dia-nn"}:
+        is_hye_qc = (
+            worklist_entry.file_role == RunFileRole.HYE
+            or worklist_entry.qc_program == QcProgram.HYE
+            or (worklist_entry.qc_standard and (worklist_entry.qc_standard.code == "hye" or worklist_entry.qc_standard.analysis_type == "hye_ratio"))
+        )
+        if is_hye_qc:
+            deployment_setting = _deployment_setting()
+            deployment_metadata = deployment_setting.metadata if deployment_setting else {}
+            deployment_metadata = deployment_metadata if isinstance(deployment_metadata, dict) else {}
+            global_diann = deployment_metadata.get("diann") if isinstance(deployment_metadata.get("diann"), dict) else {}
+            global_presets = global_diann.get("sample_type_presets") if isinstance(global_diann.get("sample_type_presets"), dict) else {}
+            qc_settings = global_presets.get("qc_hye") or {}
+            if isinstance(qc_settings, dict) and qc_settings:
+                normalized_qc_settings = normalize_diann_settings(qc_settings)
+                qc_tags = normalized_qc_settings.get("tags") or {}
+                qc_performance_tags = {
+                    **site_performance_tags(),
+                    **(qc_tags.get("performance") or {}),
+                }
+                qc_tags = {**qc_tags, "performance": qc_performance_tags}
+                normalized_qc_settings = {**normalized_qc_settings, "tags": qc_tags}
+                qc_effective_settings = {
+                    **normalized_qc_settings,
+                    **(qc_tags.get("experimental") or {}),
+                    **qc_performance_tags,
+                }
+                pipeline_parameters = {
+                    **pipeline_parameters,
+                    "settings": normalized_qc_settings,
+                    "tags": normalized_qc_settings.get("tags") or {},
+                    "options": _diann_command_options(normalized_qc_settings),
+                    "processing_preset": "Global QC · HYE",
+                    "fasta": qc_effective_settings.get("fasta", ""),
+                    "fasta_path": qc_effective_settings.get("fasta", ""),
+                    "library": qc_effective_settings.get("library", ""),
+                    "speclib_path": qc_effective_settings.get("library", ""),
+                    "generate_speclib": bool(qc_effective_settings.get("generate_speclib", False)),
+                    "fasta_search": bool(qc_effective_settings.get("fasta_search", False)),
+                }
+                qc_temp = str(qc_effective_settings.get("temp") or "").strip()
+                if qc_temp:
+                    pipeline_parameters["temp"] = qc_temp
+                else:
+                    pipeline_parameters.pop("temp", None)
     if job.analysis_batch_id:
         batch_metadata = job.analysis_batch.metadata or {}
         pipeline_parameters = job.analysis_batch.parameters_snapshot or pipeline_parameters
@@ -2382,7 +2434,7 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
             job_metadata["input_files"] = resolved_inputs
             job_metadata["input_file_checksums"] = resolved_checksums
     execution_backend = str(job_metadata.get("execution_backend") or "local").strip().lower()
-    local_diann_threads = int(getattr(settings, "MSCONNECT_LOCAL_DIANN_THREADS", 6))
+    local_diann_threads = int(job.node.diann_threads) if job.node_id else 8
     if (
         execution_backend == "local"
         and _required_engine_for_job(job) in {"diann", "dia-nn"}
@@ -2444,7 +2496,7 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
 
 
 def _with_diann_thread_override(parameters: dict, thread_count: int) -> dict:
-    """Apply the site-local DIA-NN thread policy to the payload sent to an agent."""
+    """Apply the claiming processor's DIA-NN thread setting to its job payload."""
     updated = dict(parameters or {})
     updated["threads"] = thread_count
 
@@ -6630,13 +6682,20 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             summary = {**summary, "experiment_id": experiment.id, "experiment_name": experiment.name}
         runs = (
             Run.objects.filter(sample__experiment__project=project)
-            .select_related("sample", "sample__experiment")
+            .select_related("sample", "sample__experiment", "worklist_entry__worklist", "worklist_entry__qc_standard")
             .prefetch_related("raw_files", "processing_jobs", "processing_jobs__artifacts")
             .order_by("worklist_position", "run_name", "id")
         )
         if experiment:
             runs = runs.filter(sample__experiment=experiment)
         rows = []
+        planned_groups = {}
+        experiment_preset_names = {}
+        deployment_setting = _deployment_setting()
+        deployment_metadata = deployment_setting.metadata if deployment_setting else {}
+        deployment_metadata = deployment_metadata if isinstance(deployment_metadata, dict) else {}
+        global_diann = deployment_metadata.get("diann") if isinstance(deployment_metadata.get("diann"), dict) else {}
+        global_presets = global_diann.get("sample_type_presets") if isinstance(global_diann.get("sample_type_presets"), dict) else {}
         failed_count = 0
         active_count = 0
         for run in runs:
@@ -6653,6 +6712,102 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 ProcessingStatus.RETRYING,
             } else 0
             entry = getattr(run, "worklist_entry", None)
+            include_in_plan = bool(entry and entry.is_active and entry.file_role in {
+                RunFileRole.SAMPLE,
+                RunFileRole.QC,
+                RunFileRole.HYE,
+                RunFileRole.PRTC,
+                RunFileRole.PQ500,
+                RunFileRole.LIBRARY,
+                RunFileRole.BLANK,
+                RunFileRole.TRUE_BLANK,
+            })
+            entry_metadata = entry.metadata if entry else {}
+            entry_metadata = entry_metadata if isinstance(entry_metadata, dict) else {}
+            sample_type = next(
+                (
+                    str(entry_metadata.get(key)).strip()
+                    for key in ("sample_type", "well_type", "type", "vendor_sample_type")
+                    if entry_metadata.get(key) not in (None, "")
+                ),
+                "",
+            )
+            planned_tags = {
+                key: entry_metadata.get(key)
+                for key in (
+                    "sample_type", "well_type", "vendor_sample_type", "condition", "blank_type",
+                    "qc_stage", "qc_material", "replicate", "plate_id", "well", "well_row", "well_column",
+                )
+            }
+            planned_tags.update({
+                "hye_pair": entry.hye_pair_label if entry else "",
+                "block": entry.block_label if entry else "",
+            })
+            tags = {
+                key: str(value).strip()
+                for key, value in planned_tags.items()
+                if value not in (None, "") and str(value).strip()
+            }
+            qc_program = str((entry.qc_program if entry and entry.qc_program else run.qc_program) or "").strip().lower()
+            role = str((entry.file_role if entry else run.file_role) or RunFileRole.SAMPLE).strip().lower()
+            qc_standard = entry.qc_standard if entry else None
+            is_qc_run = role in {RunFileRole.QC, RunFileRole.HYE, RunFileRole.PRTC, RunFileRole.PQ500} or bool(qc_program) or bool(qc_standard)
+            if is_qc_run:
+                qc_label = qc_standard.name if qc_standard else (qc_program.upper() if qc_program else role.replace("_", " ").title())
+                is_hye_qc = (
+                    role == RunFileRole.HYE
+                    or qc_program == QcProgram.HYE
+                    or (qc_standard and (qc_standard.code == "hye" or qc_standard.analysis_type == "hye_ratio"))
+                )
+                if is_hye_qc:
+                    qc_settings = global_presets.get("qc_hye")
+                    preset_name = (
+                        f"Global QC · {qc_label}"
+                        if isinstance(qc_settings, dict) and qc_settings
+                        else f"Global QC · {qc_label} (not configured)"
+                    )
+                else:
+                    preset_name = f"QC workflow · {qc_label}"
+            elif role in {RunFileRole.SAMPLE, RunFileRole.BLANK, RunFileRole.TRUE_BLANK, RunFileRole.LIBRARY}:
+                worklist_metadata = entry.worklist.metadata if entry else {}
+                worklist_metadata = worklist_metadata if isinstance(worklist_metadata, dict) else {}
+                processing_plan = worklist_metadata.get("processing_plan") or {}
+                processing_plan = processing_plan if isinstance(processing_plan, dict) else {}
+                preset_refs = processing_plan.get("diann_sample_type_preset_refs") or {}
+                preset_refs = preset_refs if isinstance(preset_refs, dict) else {}
+                preset_id = _int_or_none(preset_refs.get("real_sample"))
+                if preset_id:
+                    if preset_id not in experiment_preset_names:
+                        experiment_preset_names[preset_id] = DiannPreset.objects.filter(pk=preset_id).values_list("name", flat=True).first()
+                    preset_name = experiment_preset_names[preset_id] or str(processing_plan.get("experiment_preset_name") or processing_plan.get("processing_preset") or "Experiment DIA-NN preset")
+                else:
+                    preset_name = str(processing_plan.get("experiment_preset_name") or processing_plan.get("processing_preset") or "Experiment DIA-NN preset")
+            else:
+                preset_name = "No DIA-NN preset"
+            if include_in_plan:
+                group_key = json.dumps(
+                    [role, sample_type, qc_program, qc_standard.id if qc_standard else None, preset_name],
+                    sort_keys=True,
+                    default=str,
+                )
+                group = planned_groups.setdefault(
+                    group_key,
+                    {
+                        "file_role": role,
+                        "sample_type": sample_type,
+                        "qc_program": qc_program,
+                        "qc_standard": qc_standard.name if qc_standard else "",
+                        "tags": {},
+                        "_tag_values": {},
+                        "preset_name": preset_name,
+                        "planned_count": 0,
+                        "uploaded_count": 0,
+                    },
+                )
+                group["planned_count"] += 1
+                group["uploaded_count"] += 1 if latest_raw else 0
+                for tag, value in tags.items():
+                    group["_tag_values"].setdefault(tag, set()).add(value)
             rows.append(
                 {
                     "run": RunSerializer(run).data,
@@ -6679,6 +6834,15 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         elif summary["missing_raw_file_count"] or active_count:
             health = "yellow"
 
+        planned_processing_groups = []
+        for group in planned_groups.values():
+            tag_values = group.pop("_tag_values", {})
+            group["tags"] = {
+                tag: ", ".join(sorted(values)[:5]) + (f", … +{len(values) - 5} more" if len(values) > 5 else "")
+                for tag, values in sorted(tag_values.items())
+            }
+            planned_processing_groups.append(group)
+
         return Response(
             {
                 "project": ProjectSerializer(project).data,
@@ -6691,6 +6855,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     "missing_raw_files": summary["missing_raw_file_count"],
                 },
                 "runs": rows,
+                "planned_processing_groups": planned_processing_groups,
             }
         )
 
@@ -6750,16 +6915,19 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             ).first()
             if not selected_preset:
                 raise ValidationError({"preset_id": "Choose an active shared or project DIA-NN preset."})
+            if "hye" in selected_preset.name.lower():
+                raise ValidationError({"preset_id": "HYE presets are managed globally for QC and cannot be applied as experiment presets."})
         organisms = request.data.get("organisms")
         normalized_organisms = _normalize_organisms(organisms) if organisms is not None else None
 
         incoming = request.data.get("settings", request.data.get("experimental_tags", {}))
         sample_type = str(request.data.get("sample_type") or "real_sample").strip().lower()
-        allowed_sample_types = {"real_sample", "qc_hye", "blank", "library"}
-        if sample_type not in allowed_sample_types:
-            raise ValidationError({"sample_type": "Choose real_sample, qc_hye, blank, or library."})
-        if sample_type == "qc_hye" and not is_admin(request.user):
-            raise PermissionDenied("QC / HYE DIA-NN settings are admin-managed and locked for project users.")
+        if sample_type == "qc_hye":
+            raise ValidationError({"sample_type": "QC / HYE DIA-NN settings are global system settings, not experiment presets."})
+        if sample_type not in {"real_sample", "blank", "library"}:
+            raise ValidationError({"sample_type": "Choose the experiment preset for real_sample, blank, or library."})
+        # Keep older clients compatible while storing one experiment profile for all non-QC roles.
+        sample_type = "real_sample"
         if not isinstance(incoming, dict):
             raise ValidationError({"settings": "Settings must be a JSON object."})
         project_parameters = (worklist.metadata or {}).get("processing_plan") or pipeline.parameters or {}
@@ -6779,11 +6947,15 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 "performance": site_performance_tags(),
             },
         }
-        merged["tags"]["performance"].setdefault("threads", 1)
+        merged["tags"]["performance"].setdefault("threads", 8)
         validation_errors = validate_diann_pipeline_settings(merged, allow_performance_tags=True)
         if validation_errors:
             raise ValidationError({"settings": validation_errors})
         sample_presets[sample_type] = merged
+        requested_preset_name = str(request.data.get("preset_name") or "").strip()
+        experiment_preset_name = selected_preset.name if selected_preset else requested_preset_name
+        if not experiment_preset_name:
+            experiment_preset_name = str(project_parameters.get("experiment_preset_name") or "Custom DIA-NN settings")
         if selected_preset:
             sample_preset_refs[sample_type] = selected_preset.id
         else:
@@ -6792,6 +6964,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             **project_parameters,
             "diann_sample_type_presets": sample_presets,
             "diann_sample_type_preset_refs": sample_preset_refs,
+            "experiment_preset_name": experiment_preset_name,
             **{key: value for key, value in merged.items() if key not in {"tags", "settings", "options"}},
             "settings": merged,
             "tags": merged["tags"],
@@ -6868,9 +7041,12 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         pipeline_id = _int_or_none(request.data.get("pipeline_id"))
         organisms = request.data.get("organisms")
         diann_settings = request.data.get("diann_settings") or {}
+        run_ids = request.data.get("run_ids")
+        if run_ids is not None and not isinstance(run_ids, list):
+            raise ValidationError({"run_ids": "Provide selected real-sample run IDs as a list."})
         sample_type = str(request.data.get("sample_type") or "real_sample").strip().lower()
-        if sample_type not in {"real_sample", "qc_hye", "blank", "library"}:
-            raise ValidationError({"sample_type": "Choose real_sample, qc_hye, blank, or library."})
+        if sample_type != "real_sample":
+            raise ValidationError({"sample_type": "Experiment reanalysis uses the saved non-QC experiment preset."})
         speclib_mode = str(request.data.get("speclib_mode") or "reuse").strip().lower()
         speclib_path = str(request.data.get("speclib_path") or "").strip()
         if speclib_mode not in {"reuse", "rebuild", "custom"}:
@@ -6886,7 +7062,11 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             pipeline_id_for_experiment = (worklist.metadata or {}).get("processing_pipeline_id") if worklist else None
             pipeline_for_experiment = ProcessingPipeline.objects.filter(pk=pipeline_id_for_experiment).first() if pipeline_id_for_experiment else None
             project_presets = ((pipeline_for_experiment.parameters or {}).get("diann_sample_type_presets") or {}) if pipeline_for_experiment else {}
-            global_presets = (((_deployment_setting().metadata or {}).get("diann") or {}).get("sample_type_presets") or {})
+            deployment_setting = _deployment_setting()
+            deployment_metadata = deployment_setting.metadata if deployment_setting else {}
+            deployment_metadata = deployment_metadata if isinstance(deployment_metadata, dict) else {}
+            global_diann = deployment_metadata.get("diann") if isinstance(deployment_metadata.get("diann"), dict) else {}
+            global_presets = global_diann.get("sample_type_presets") if isinstance(global_diann.get("sample_type_presets"), dict) else {}
             diann_settings = project_presets.get(sample_type) or global_presets.get(sample_type) or {}
         try:
             batches = queue_project_analysis_batches(
@@ -6900,6 +7080,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                 sample_type=sample_type,
                 speclib_mode=speclib_mode,
                 speclib_path=speclib_path,
+                run_ids=run_ids,
             )
         except ValueError as exc:
             raise ValidationError({"analysis": str(exc)}) from exc
@@ -7446,7 +7627,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             **(user_settings.get("tags", {}).get("performance") or {}),
             **site_performance_tags(),
         }
-        performance_tags.setdefault("threads", 1)
+        performance_tags.setdefault("threads", 8)
         experimental_tags = {
             **(preset_settings.get("tags", {}).get("experimental") or {}),
             **(user_settings.get("tags", {}).get("experimental") or {}),
@@ -7602,7 +7783,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             selected_organisms = _normalize_organisms(
                 organism_hint
             ) if organism_hint else []
-            processing_preset = str(parameters.get("processing_preset") or "")
+            processing_preset = str(parameters.get("experiment_preset_name") or parameters.get("processing_preset") or "")
             diann_version = pipeline.version
             speclib_mode = _diann_speclib_mode(processing_preset)
             source = "project_pipeline"
@@ -7640,6 +7821,39 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         validation_errors = validate_diann_pipeline_settings(parameters, allow_performance_tags=True)
         normalized = normalize_diann_settings(parameters)
         tags = normalized.get("tags") or {}
+        deployment_setting = _deployment_setting()
+        global_sample_presets = (
+            (((deployment_setting.metadata or {}).get("diann") or {}).get("sample_type_presets") or {})
+            if deployment_setting
+            else {}
+        )
+        experiment_sample_presets = parameters.get("diann_sample_type_presets") or {}
+        if not isinstance(global_sample_presets, dict):
+            global_sample_presets = {}
+        if not isinstance(experiment_sample_presets, dict):
+            experiment_sample_presets = {}
+        visible_sample_presets = {**global_sample_presets, **experiment_sample_presets}
+        # QC settings have one source of truth: global deployment settings.
+        if "qc_hye" in global_sample_presets:
+            visible_sample_presets["qc_hye"] = global_sample_presets["qc_hye"]
+        elif "qc_hye" in visible_sample_presets:
+            visible_sample_presets.pop("qc_hye", None)
+        if "real_sample" in experiment_sample_presets:
+            visible_sample_presets["blank"] = experiment_sample_presets["real_sample"]
+            visible_sample_presets["library"] = experiment_sample_presets["real_sample"]
+        preset_refs = parameters.get("diann_sample_type_preset_refs") or {}
+        preset_refs = preset_refs if isinstance(preset_refs, dict) else {}
+        preset_names = {
+            str(sample_type): DiannPreset.objects.filter(pk=preset_id, active=True).values_list("name", flat=True).first()
+            for sample_type, preset_id in preset_refs.items()
+            if _int_or_none(preset_id)
+        }
+        preset_names = {key: value for key, value in preset_names.items() if value}
+        preset_names.setdefault("real_sample", str(parameters.get("experiment_preset_name") or parameters.get("processing_preset") or "Experiment DIA-NN preset"))
+        if isinstance(global_sample_presets.get("qc_hye"), dict) and global_sample_presets["qc_hye"]:
+            preset_names["qc_hye"] = "Global QC · HYE"
+        else:
+            preset_names["qc_hye"] = "Global QC · HYE (not configured)"
         return {
             "project": ProjectSerializer(project).data,
             "source": source,
@@ -7652,11 +7866,9 @@ class ProjectViewSet(AuthenticatedModelViewSet):
             "organisms": selected_organisms,
             "speclib_mode": speclib_mode,
             "reference_assets": parameters.get("reference_assets", {}),
-            "sample_type_presets": {
-                **((( _deployment_setting().metadata or {}).get("diann") or {}).get("sample_type_presets") or {}),
-                **(parameters.get("diann_sample_type_presets") or {}),
-            },
-            "sample_type_preset_refs": parameters.get("diann_sample_type_preset_refs") or {},
+            "sample_type_presets": visible_sample_presets,
+            "sample_type_preset_refs": preset_refs,
+            "sample_type_preset_names": preset_names,
             "settings": normalized,
             "performance_tags": tags.get("performance") or {},
             "experimental_tags": tags.get("experimental") or {},

@@ -330,12 +330,13 @@ export function updateProjectDiannSettings(
   experiment: number,
   settings: Record<string, unknown>,
   sampleType = "real_sample",
-  options: { presetId?: number | null; organisms?: string[] } = {},
+  options: { presetId?: number | null; presetName?: string; organisms?: string[] } = {},
 ) {
   return patchResource<DiannPreflightResponse>(`/projects/${id}/diann-settings/?experiment=${experiment}`, {
     settings,
     sample_type: sampleType,
     preset_id: options.presetId ?? null,
+    ...(options.presetName ? { preset_name: options.presetName } : {}),
     ...(options.organisms ? { organisms: options.organisms } : {}),
   });
 }
@@ -522,7 +523,7 @@ export function rerunLatestDiannBatch(projectId: number): Promise<{
 
 export function reanalyzeProject(
   projectId: number,
-  payload: { executor: "local" | "slurm"; experiment?: number; organisms?: string[]; diann_settings?: Record<string, unknown>; sample_type?: string; speclib_mode?: "reuse" | "rebuild" | "custom"; speclib_path?: string },
+  payload: { executor: "local" | "slurm"; experiment?: number; run_ids?: number[]; organisms?: string[]; diann_settings?: Record<string, unknown>; sample_type?: string; speclib_mode?: "reuse" | "rebuild" | "custom"; speclib_path?: string },
 ): Promise<AnalysisBatch[]> {
   return postResource<AnalysisBatch[]>(`/projects/${projectId}/reanalyze/`, payload);
 }
@@ -586,6 +587,10 @@ export function fetchProcessingJobsOverview(params?: ListParams): Promise<Proces
 
 export function fetchProcessingNodes(params?: ListParams): Promise<Paginated<ProcessingNode>> {
   return paginatedResource<ProcessingNode>("/processing-nodes/", { ordering: "name", ...params });
+}
+
+export function updateProcessingNode(id: number, payload: { diann_threads: number }): Promise<ProcessingNode> {
+  return patchResource<ProcessingNode>(`/processing-nodes/${id}/`, payload);
 }
 
 export function fetchProcessingNodesOverview(params?: ListParams): Promise<ProcessingNodeOverview> {

@@ -29,11 +29,31 @@ from core.services.organism_references import normalize_organisms, organism_sele
 
 def queue_project_analysis_batches(
     *, project, user, experiment=None, pipeline_id=None, executor="local", organisms=None, diann_settings=None,
-    sample_type="real_sample", speclib_mode="reuse", speclib_path="",
+    sample_type="real_sample", speclib_mode="reuse", speclib_path="", run_ids=None,
 ):
     if executor not in AnalysisExecutor.values:
         raise ValueError("executor must be 'local' or 'slurm'.")
-    experiments = [experiment] if experiment else list(project.experiments.order_by("id"))
+    requested_run_ids = None
+    if run_ids is not None:
+        try:
+            requested_run_ids = list(dict.fromkeys(int(run_id) for run_id in run_ids))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Select valid real-sample runs for reanalysis.") from exc
+        if not requested_run_ids:
+            raise ValueError("Select at least one real-sample run for reanalysis.")
+        eligible_runs = Run.objects.filter(
+            pk__in=requested_run_ids,
+            sample__experiment__project=project,
+            file_role=RunFileRole.SAMPLE,
+        )
+        if experiment:
+            eligible_runs = eligible_runs.filter(sample__experiment=experiment)
+        if eligible_runs.count() != len(requested_run_ids):
+            raise ValueError("Only real-sample runs in the selected experiment can be reanalyzed.")
+        selected_experiment_ids = list(eligible_runs.values_list("sample__experiment_id", flat=True).distinct())
+        experiments = list(project.experiments.filter(pk__in=selected_experiment_ids).order_by("id"))
+    else:
+        experiments = [experiment] if experiment else list(project.experiments.order_by("id"))
     if not experiments:
         raise ValueError("The project has no experiments to reanalyze.")
 
@@ -51,7 +71,16 @@ def queue_project_analysis_batches(
             speclib_mode=speclib_mode,
             speclib_path=speclib_path,
         )
-        inputs = _sample_inputs(item)
+        experiment_run_ids = None
+        if requested_run_ids is not None:
+            experiment_run_ids = list(
+                Run.objects.filter(
+                    pk__in=requested_run_ids,
+                    sample__experiment=item,
+                    file_role=RunFileRole.SAMPLE,
+                ).values_list("id", flat=True)
+            )
+        inputs = _sample_inputs(item, run_ids=experiment_run_ids)
         planned.append((item, pipeline, parameters, reference_snapshot, inputs))
 
     batches = []
@@ -171,9 +200,12 @@ def _resolve_pipeline(experiment: Experiment, pipeline_id: int | None) -> tuple[
     return pipeline, source_parameters
 
 
-def _sample_inputs(experiment: Experiment) -> list[tuple[Run, RawFile]]:
+def _sample_inputs(experiment: Experiment, *, run_ids=None) -> list[tuple[Run, RawFile]]:
+    runs_query = Run.objects.filter(sample__experiment=experiment, file_role=RunFileRole.SAMPLE)
+    if run_ids is not None:
+        runs_query = runs_query.filter(pk__in=run_ids)
     runs = list(
-        Run.objects.filter(sample__experiment=experiment, file_role=RunFileRole.SAMPLE)
+        runs_query
         .select_related("sample")
         .order_by("worklist_position", "id")
     )

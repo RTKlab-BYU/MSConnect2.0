@@ -188,7 +188,7 @@ const readinessCommands = [
 ];
 
 const UNSET_PIPELINE = "__unset__";
-const EMPTY_DIANN_PERFORMANCE_TAGS = { threads: "", temp: "" };
+const EMPTY_DIANN_PERFORMANCE_TAGS = { temp: "" };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -198,22 +198,18 @@ function readDiannPerformanceTags(metadata: Record<string, unknown> | undefined)
   const diann = isPlainObject(metadata?.diann) ? metadata.diann : {};
   const performanceTags = isPlainObject(diann.performance_tags) ? diann.performance_tags : {};
   return {
-    threads: typeof performanceTags.threads === "number" || typeof performanceTags.threads === "string" ? String(performanceTags.threads) : "",
     temp: typeof performanceTags.temp === "string" ? performanceTags.temp : "",
   };
 }
 
 function buildDeploymentMetadata(
   metadata: Record<string, unknown> | undefined,
-  performanceTags: { threads: string; temp: string },
+  performanceTags: { temp: string },
 ) {
   const nextMetadata = { ...(metadata ?? {}) };
   const diann = isPlainObject(nextMetadata.diann) ? { ...nextMetadata.diann } : {};
   const nextPerformanceTags: Record<string, unknown> = {};
 
-  if (performanceTags.threads.trim()) {
-    nextPerformanceTags.threads = Number(performanceTags.threads);
-  }
   if (performanceTags.temp.trim()) {
     nextPerformanceTags.temp = performanceTags.temp.trim();
   }
@@ -267,7 +263,6 @@ export default function AdminDashboardPage() {
   });
   const [selectedPrtcPipeline, setSelectedPrtcPipeline] = useState(UNSET_PIPELINE);
   const [selectedTargetedPipeline, setSelectedTargetedPipeline] = useState(UNSET_PIPELINE);
-  const [performanceThreads, setPerformanceThreads] = useState(EMPTY_DIANN_PERFORMANCE_TAGS.threads);
   const [performanceTemp, setPerformanceTemp] = useState(EMPTY_DIANN_PERFORMANCE_TAGS.temp);
   const [deploymentMetadataError, setDeploymentMetadataError] = useState("");
   const nodes = nodesQuery.data?.results ?? [];
@@ -275,7 +270,6 @@ export default function AdminDashboardPage() {
   const deploymentSettings = deploymentSettingsQuery.data;
   const deploymentPerformanceTags = readDiannPerformanceTags(deploymentSettings?.metadata);
   const deploymentMetadataPreview = buildDeploymentMetadata(deploymentSettings?.metadata, {
-    threads: performanceThreads,
     temp: performanceTemp,
   });
   const skylinePipelines = (pipelinesQuery.data?.results ?? []).filter((pipeline) => pipelineSupportsSkyline(pipeline));
@@ -291,16 +285,10 @@ export default function AdminDashboardPage() {
     : "Unset";
   const selectedPipelineChanged =
     selectedPrtcPipeline !== activePrtcPipelineId || selectedTargetedPipeline !== activeTargetedPipelineId;
-  const deploymentMetadataChanged =
-    performanceThreads !== deploymentPerformanceTags.threads || performanceTemp !== deploymentPerformanceTags.temp;
+  const deploymentMetadataChanged = performanceTemp !== deploymentPerformanceTags.temp;
   const deploymentMutation = useMutation({
     mutationFn: () => {
-      const threads = performanceThreads.trim();
-      if (threads && !/^\d+$/.test(threads)) {
-        throw new Error("Performance threads must be a positive integer.");
-      }
       const metadata = buildDeploymentMetadata(deploymentSettings?.metadata, {
-        threads,
         temp: performanceTemp,
       });
       return updateDeploymentSettings({
@@ -331,9 +319,8 @@ export default function AdminDashboardPage() {
   }, [activePrtcPipelineId, activeTargetedPipelineId]);
 
   useEffect(() => {
-    setPerformanceThreads(deploymentPerformanceTags.threads);
     setPerformanceTemp(deploymentPerformanceTags.temp);
-  }, [deploymentPerformanceTags.temp, deploymentPerformanceTags.threads]);
+  }, [deploymentPerformanceTags.temp]);
 
   return (
     <div className="grid gap-4">
@@ -463,25 +450,11 @@ export default function AdminDashboardPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>DIA-NN performance tags</CardTitle>
-          <CardDescription>Admin-owned worker limits that are merged into every DIA-NN pipeline preview and run.</CardDescription>
+          <CardTitle>DIA-NN temporary storage</CardTitle>
+          <CardDescription>Optional site-wide temporary path for DIA-NN. Thread limits are configured on each processor.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 xl:grid-cols-[320px_1fr]">
           <div className="grid gap-3">
-            <label className="grid gap-1 text-sm font-bold">
-              Threads
-              <Input
-                type="number"
-                min="1"
-                step="1"
-                value={performanceThreads}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                  setDeploymentMetadataError("");
-                  setPerformanceThreads(event.target.value);
-                }}
-                placeholder="8"
-              />
-            </label>
             <label className="grid gap-1 text-sm font-bold">
               Temp path
               <Input
@@ -494,7 +467,7 @@ export default function AdminDashboardPage() {
               />
             </label>
             <div className="text-xs text-muted-foreground">
-              Researchers can still choose experimental DIA-NN settings. These values are reserved for system capacity limits.
+              This optional path is added to DIA-NN jobs on processors that can access it. Set thread counts on each processor node.
             </div>
             {deploymentMetadataError ? <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{deploymentMetadataError}</div> : null}
             <Button disabled={(!selectedPipelineChanged && !deploymentMetadataChanged) || deploymentMutation.isPending} onClick={() => deploymentMutation.mutate()}>

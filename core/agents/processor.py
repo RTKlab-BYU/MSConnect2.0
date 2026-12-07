@@ -7,6 +7,7 @@ from django.conf import settings
 
 from core.agents.runtime import capture_runtime_metadata, write_runtime_manifest
 from core.processing.adapters import render_adapter_plan
+from core.processing.diann import diann_effective_settings
 from core.processing.registry import resolve_pipeline_parameters
 
 
@@ -94,6 +95,11 @@ def prepare_job_execution(job_payload: dict, *, results_root: Path) -> PreparedJ
         parameters,
         engine=parameters.get("required_engine") or parameters.get("adapter") or "",
     )
+    if str(parameters.get("adapter") or parameters.get("required_engine") or "").strip().lower() in {"diann", "dia-nn"}:
+        analysis_settings = parameters.get("settings") if isinstance(parameters.get("settings"), dict) else parameters
+        temp_path = str(diann_effective_settings(analysis_settings).get("temp") or parameters.get("temp") or "").strip()
+        if temp_path:
+            Path(temp_path).expanduser().mkdir(parents=True, exist_ok=True)
     if (
         os.environ.get("MSCONNECT_DIANN_RUNTIME", "").strip().lower() == "host"
         and str(parameters.get("adapter") or parameters.get("required_engine") or "").strip().lower() in {"diann", "dia-nn"}

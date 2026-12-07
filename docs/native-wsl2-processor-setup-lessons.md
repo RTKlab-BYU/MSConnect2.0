@@ -93,12 +93,11 @@ Nextflow run in Ubuntu.
    other queued 2.7.0 jobs in mind because a running worker claims eligible
    jobs automatically.
 
-The site-controlled **Admin → Global settings → DIA-NN threads** value is
-global to the MSConnect instance, not scoped to one job. Set it to `6` only
-with that scope understood. A pipeline/job snapshot created before the change
-may retain its earlier thread count; inspect the resolved preflight or job
-parameters before running. Restore the previous site default after a
-one-job trial if six threads should not become the new global default.
+Configure **DIA-NN threads per job** on each processor under **Processing →
+Nodes**. The node's value replaces the thread count in project presets for
+local jobs. For example, set the processor being trialed to `6`; another
+processor can keep its own thread setting. Slurm jobs retain their batch
+thread setting.
 
 ## Current maxquant checkpoint
 

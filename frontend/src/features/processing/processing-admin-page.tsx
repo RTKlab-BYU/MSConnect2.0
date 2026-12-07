@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Activity, AlertTriangle, Loader2, Pause, Play, Power, RefreshCw, RotateCcw, Server, ShieldAlert, Stethoscope } from "lucide-react";
 import { Link, NavLink, useSearchParams } from "react-router-dom";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { MetricCard, PageHero } from "@/components/layout/page-section";
 import { Breadcrumbs } from "@/components/ui/breadcrumb";
@@ -18,6 +18,7 @@ import {
   fetchAdminRuntimeSettings,
   markProcessingNodeOffline,
   runProcessingNodeDiagnostics,
+  updateProcessingNode,
   queryKeys,
 } from "@/lib/api/queries";
 import { queryClient } from "@/lib/api/query-client";
@@ -209,6 +210,13 @@ function NodeAdminCard({
   onOffline: () => void;
   onDiagnostics: () => void;
 }) {
+  const [diannThreads, setDiannThreads] = useState(String(node.diann_threads ?? 8));
+  const threadMutation = useMutation({
+    mutationFn: () => updateProcessingNode(node.id, { diann_threads: Number(diannThreads) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.processingNodes() });
+    },
+  });
   const eventsQuery = useQuery({
     queryKey: ["processing-node-events", node.id],
     queryFn: () => fetchProcessingNodeEvents(node.id),
@@ -225,6 +233,10 @@ function NodeAdminCard({
     : Array.isArray(node.settings.diann_available_versions)
       ? node.settings.diann_available_versions.map(numericVersion).join(", ")
       : "Not reported";
+  const runsDiann = [node.node_type, stringSetting(node.settings.processor_engine), engineProfile(node)]
+    .some((value) => value.toLowerCase().includes("diann") || value.toLowerCase().includes("dia-nn"));
+
+  useEffect(() => setDiannThreads(String(node.diann_threads ?? 8)), [node.diann_threads]);
 
   return (
     <Card>
@@ -255,6 +267,17 @@ function NodeAdminCard({
           <InfoBlock label="Image / Install" value={node.container_image || "-"} />
           {!isAcquisitionAgent ? <InfoBlock label="Engine profile" value={engineProfile(node)} /> : null}
           {!isAcquisitionAgent && node.node_type.toLowerCase().includes("diann") ? <InfoBlock label="DIA-NN installations" value={diannInstallSummary} /> : null}
+          {!isAcquisitionAgent && runsDiann && <div className="rounded-md bg-muted p-3">
+            <label className="grid gap-2 text-xs font-semibold" htmlFor={`diann-threads-${node.id}`}>
+              DIA-NN threads per job
+              <div className="flex items-center gap-2">
+                <input id={`diann-threads-${node.id}`} className="h-9 w-24 rounded-md border bg-background px-2 text-sm" type="number" min="1" max="128" value={diannThreads} onChange={(event) => setDiannThreads(event.target.value)} />
+                <Button size="sm" variant="secondary" disabled={threadMutation.isPending || !Number.isInteger(Number(diannThreads)) || Number(diannThreads) < 1 || Number(diannThreads) > 128 || Number(diannThreads) === node.diann_threads} onClick={() => threadMutation.mutate()}>{threadMutation.isPending ? "Saving…" : "Save"}</Button>
+              </div>
+            </label>
+            {threadMutation.error instanceof Error ? <p role="alert" className="mt-2 text-xs text-destructive">{threadMutation.error.message}</p> : null}
+            <p className="mt-2 text-[11px] text-muted-foreground">This processor’s configured value replaces the preset thread count when a local DIA-NN job starts.</p>
+          </div>}
           <InfoBlock label="IP Address" value={node.ip_address || "-"} />
           <InfoBlock label="Shared Storage" value={stringSetting(node.settings.processor_shared_storage_root) || stringSetting(node.settings.results_root) || "-"} />
           <InfoBlock label="Raw Storage" value={stringSetting(node.settings.raw_file_storage_root) || "-"} />

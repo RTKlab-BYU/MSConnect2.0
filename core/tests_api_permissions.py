@@ -1493,7 +1493,7 @@ class ApiPermissionTests(TestCase):
         self.assertEqual(pipeline.parameters["executable"], "diann")
         self.assertEqual(pipeline.parameters["fasta_path"], "/data/reference/hye.fasta")
         self.assertEqual(pipeline.parameters["speclib_path"], "/data/reference/hye.speclib")
-        self.assertEqual(pipeline.parameters["report"], "diann-first-pass.parquet")
+        self.assertEqual(pipeline.parameters["report"], "diann-report.parquet")
         self.assertEqual(pipeline.parameters["library"], "")
         self.assertNotIn("--individual-reports", pipeline.parameters["options"])
         self.assertIn("--individual-mass-acc", pipeline.parameters["options"])
@@ -1613,7 +1613,7 @@ class ApiPermissionTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["performance_tags"], {"threads": 8, "temp": "/site/tmp"})
+        self.assertEqual(response.data["performance_tags"], {"threads": 32, "temp": "/site/tmp"})
 
     def test_pre_acquisition_preflight_returns_resolved_preview_without_creating_project(self):
         self.client.force_authenticate(user=self.researcher)
@@ -1712,9 +1712,9 @@ class ApiPermissionTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["source"], "site_defaults")
-        self.assertEqual(response.data["performance_tags"]["threads"], 16)
+        self.assertEqual(response.data["performance_tags"]["threads"], 8)
         self.assertEqual(response.data["performance_tags"]["temp"], "/scratch/diann")
-        self.assertEqual(response.data["speclib_mode"], "build")
+        self.assertEqual(response.data["speclib_mode"], "fasta_search")
         self.assertIn("--threads", response.data["options"])
         self.assertTrue(response.data["is_valid"])
 

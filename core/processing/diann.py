@@ -86,6 +86,8 @@ def build_diann_command_options(settings: dict[str, Any] | None) -> list[str]:
         options.extend(["--threads", str(effective["threads"])])
     options.extend(_string_list(effective.get("options") or []))
     options.extend(_string_list(effective.get("extra_options") or []))
+    if effective.get("temp") not in (None, ""):
+        options.extend(["--temp", str(effective["temp"])])
     return options
 
 
@@ -145,7 +147,11 @@ def site_performance_tags() -> dict[str, Any]:
     candidate = diann_metadata.get("performance_tags")
     if candidate is None:
         candidate = metadata.get("diann_performance_tags")
-    return _normalize_tag_group(candidate)
+    tags = _normalize_tag_group(candidate)
+    # CPU allocation belongs to the processor that claims a job. Ignore legacy
+    # site-wide thread values so they cannot mask a node's configured capacity.
+    tags.pop("threads", None)
+    return tags
 
 
 def _normalize_tag_groups(value: Any) -> dict[str, dict[str, Any]]:
