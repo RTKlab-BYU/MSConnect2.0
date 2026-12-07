@@ -26,6 +26,7 @@ process DIANN_SEARCH {
     val input_paths
     val reference_path
     val reference_type
+    val fasta_path
     val selected_version
     val selected_executable
     val helper_path
@@ -48,9 +49,11 @@ process DIANN_SEARCH {
 
     script:
     def inputArgs = input_paths.collect { "--f '${it.toString().replace("'", "'\\''")}'" }.join(' ')
-    def referenceArgs = reference_type == 'library' ? "--lib '${reference_path.toString().replace("'", "'\\''")}'" : "--fasta '${reference_path.toString().replace("'", "'\\''")}' --fasta-search"
-    def helper = reference_type == 'fasta' ? "python3 '${helper_path}' '${selected_executable}'" : "'${selected_executable}'"
-    def reserved = ['--f', '--out', '--lib', '--fasta', '--threads', '--fasta-search', '--gen-spec-lib', '--predictor', '--out-lib'] as Set
+    def referenceArgs = reference_type == 'library'
+        ? "--lib '${reference_path.toString().replace("'", "'\\''")}'" + (fasta_path ? " --fasta '${fasta_path.toString().replace("'", "'\\''")}' --fasta-search" : '')
+        : "--fasta '${reference_path.toString().replace("'", "'\\''")}' --fasta-search"
+    def helper = reference_type == 'fasta' && build_library ? "python3 '${helper_path}' '${selected_executable}'" : "'${selected_executable}'"
+    def reserved = ['--f', '--out', '--lib', '--fasta', '--threads', '--fasta-search', '--gen-spec-lib', '--predictor', '--out-lib', '--individual-reports'] as Set
     def optionTokens = diann_options.collect { it.toString() }
     def valueOptions = ['--f', '--out', '--lib', '--fasta', '--threads', '--out-lib'] as Set
     def extraTokens = []
@@ -77,6 +80,7 @@ process DIANN_SEARCH {
         "inputs": files,
         "reference_type": ${groovy.json.JsonOutput.toJson(reference_type)},
         "reference_path": ${groovy.json.JsonOutput.toJson(reference_path)},
+        "fasta_path": ${groovy.json.JsonOutput.toJson(fasta_path)},
         "threads": int(${thread_count}),
     }
     pathlib.Path("diann-workflow-manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n")
@@ -121,6 +125,7 @@ workflow {
         Channel.value(inputPaths),
         Channel.value(reference.toString()),
         Channel.value(referenceType),
+        Channel.value(params.fasta ? file(params.fasta).toString() : ''),
         Channel.value(params.diann_version.toString()),
         Channel.value(executable.toString()),
         Channel.value(file(params.cli_script).toString()),

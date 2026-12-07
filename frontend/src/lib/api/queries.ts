@@ -440,6 +440,12 @@ export function setReferenceAssetActive(id: number, active: boolean) {
   return postResource<ReferenceAsset>(`/reference-assets/${id}/set-active/`, { active });
 }
 
+export function pairReferenceAssetWithFasta(spectralLibraryId: number, fastaAssetId: number) {
+  return postResource<ReferenceAsset>(`/reference-assets/${spectralLibraryId}/pair-fasta/`, {
+    fasta_reference_asset_id: fastaAssetId,
+  });
+}
+
 export function importProjectWorklist(projectId: number, payload: WorklistImportPayload): Promise<WorklistImportResponse> {
   return postResource<WorklistImportResponse>(`/projects/${projectId}/import-worklist/`, payload);
 }

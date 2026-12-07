@@ -326,7 +326,7 @@ class ProjectPreAcquisitionSetupSerializer(serializers.Serializer):
     fasta_path = serializers.CharField(max_length=1024, allow_blank=True, required=False)
     speclib_path = serializers.CharField(max_length=1024, allow_blank=True, required=False)
     organisms = serializers.ListField(child=serializers.CharField(max_length=128), required=False)
-    processing_preset = serializers.CharField(max_length=128, default="DIA-NN speclib build")
+    processing_preset = serializers.CharField(max_length=128, default="DIA-NN FASTA search")
     fasta_upload_name = serializers.CharField(max_length=255, allow_blank=True, required=False)
     speclib_upload_name = serializers.CharField(max_length=255, allow_blank=True, required=False)
     fasta_reference_asset_id = serializers.IntegerField(min_value=1, required=False)
@@ -1402,6 +1402,9 @@ REFERENCE_PRESETS = {
 
 DIANN_PRESET_SPECLIB_BUILD = "DIA-NN speclib build"
 DIANN_PRESET_SPECLIB_REUSE = "DIA-NN speclib reuse"
+DIANN_PRESET_HUMAN_SPECLIB = "Human w/ speclib"
+DIANN_PRESET_HYE_SPECLIB = "HYE w/ speclib"
+DIANN_PRESET_FASTA_SEARCH = "DIA-NN FASTA search"
 DIANN_PRESET_SMOKE = "DIA-NN smoke test"
 DIANN_PRESET_LEGACY_ALIASES = {
     "Standard DIA-NN plasma": DIANN_PRESET_SPECLIB_BUILD,
@@ -1495,6 +1498,37 @@ def _reference_asset_snapshot(asset):
 
 def _diann_settings_for_preset(preset: str) -> dict:
     normalized = _normalize_diann_preset_name(preset).lower()
+    if normalized in {DIANN_PRESET_HUMAN_SPECLIB.lower(), DIANN_PRESET_HYE_SPECLIB.lower()}:
+        return {
+            "threads": 10,
+            "report": "diann-report.parquet",
+            "q_value": 0.01,
+            "matrices": True,
+            "individual_reports": False,
+            "individual_mass_acc": True,
+            "individual_windows": True,
+            "generate_speclib": False,
+            "fasta_search": True,
+            "out_library": "",
+            "extra_options": [
+                "--verbose", "1", "--min-fr-mz", "200", "--max-fr-mz", "1800", "--met-excision",
+                "--min-pep-len", "7", "--max-pep-len", "30", "--min-pr-mz", "300", "--max-pr-mz", "1800",
+                "--min-pr-charge", "1", "--max-pr-charge", "4", "--cut", "K*,R*", "--missed-cleavages", "1",
+                "--unimod4", "--relaxed-prot-inf", "--rt-profiling",
+            ],
+        }
+    if normalized == DIANN_PRESET_FASTA_SEARCH.lower():
+        return {
+            "report": "diann-report.parquet",
+            "q_value": 0.01,
+            "matrices": True,
+            "individual_reports": False,
+            "individual_mass_acc": True,
+            "individual_windows": True,
+            "generate_speclib": False,
+            "fasta_search": True,
+            "out_library": "",
+        }
     if normalized == DIANN_PRESET_SMOKE.lower():
         return {
             "report": "diann-first-pass.parquet",
@@ -1534,13 +1568,15 @@ def _diann_settings_for_preset(preset: str) -> dict:
 
 def _normalize_diann_preset_name(preset: str) -> str:
     canonical = str(preset or "").strip()
-    return DIANN_PRESET_LEGACY_ALIASES.get(canonical, canonical) or DIANN_PRESET_SPECLIB_BUILD
+    return DIANN_PRESET_LEGACY_ALIASES.get(canonical, canonical) or DIANN_PRESET_FASTA_SEARCH
 
 
 def _diann_speclib_mode(preset: str) -> str:
     canonical = _normalize_diann_preset_name(preset)
-    if canonical == DIANN_PRESET_SPECLIB_REUSE:
+    if canonical in {DIANN_PRESET_SPECLIB_REUSE, DIANN_PRESET_HUMAN_SPECLIB, DIANN_PRESET_HYE_SPECLIB}:
         return "reuse"
+    if canonical == DIANN_PRESET_FASTA_SEARCH:
+        return "fasta_search"
     if canonical == DIANN_PRESET_SMOKE:
         return "smoke"
     return "build"
@@ -2345,6 +2381,20 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
             pipeline_parameters = {**pipeline_parameters, "input_files": resolved_inputs}
             job_metadata["input_files"] = resolved_inputs
             job_metadata["input_file_checksums"] = resolved_checksums
+    execution_backend = str(job_metadata.get("execution_backend") or "local").strip().lower()
+    local_diann_threads = int(getattr(settings, "MSCONNECT_LOCAL_DIANN_THREADS", 6))
+    if (
+        execution_backend == "local"
+        and _required_engine_for_job(job) in {"diann", "dia-nn"}
+        and local_diann_threads > 0
+    ):
+        pipeline_parameters = _with_diann_thread_override(pipeline_parameters, local_diann_threads)
+        existing_runtime_overrides = job_metadata.get("runtime_overrides")
+        job_metadata["runtime_overrides"] = {
+            **(existing_runtime_overrides if isinstance(existing_runtime_overrides, dict) else {}),
+            "diann_threads": local_diann_threads,
+            "execution_backend": "local",
+        }
     return {
         "id": job.id,
         "status": job.status,
@@ -2391,6 +2441,59 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
             "name": job.node.name if job.node_id else None,
         },
     }
+
+
+def _with_diann_thread_override(parameters: dict, thread_count: int) -> dict:
+    """Apply the site-local DIA-NN thread policy to the payload sent to an agent."""
+    updated = dict(parameters or {})
+    updated["threads"] = thread_count
+
+    raw_tags = updated.get("tags")
+    tags = dict(raw_tags) if isinstance(raw_tags, dict) else {}
+    performance = dict(tags.get("performance") or {})
+    performance["threads"] = thread_count
+    tags["performance"] = performance
+    updated["tags"] = tags
+    raw_performance_tags = updated.get("performance_tags")
+    performance_tags = dict(raw_performance_tags) if isinstance(raw_performance_tags, dict) else {}
+    performance_tags["threads"] = thread_count
+    updated["performance_tags"] = performance_tags
+
+    settings_payload = updated.get("settings")
+    if isinstance(settings_payload, dict):
+        settings_payload = dict(settings_payload)
+        raw_settings_tags = settings_payload.get("tags")
+        settings_tags = dict(raw_settings_tags) if isinstance(raw_settings_tags, dict) else {}
+        settings_performance = dict(settings_tags.get("performance") or {})
+        settings_performance["threads"] = thread_count
+        settings_tags["performance"] = settings_performance
+        settings_payload["tags"] = settings_tags
+        settings_payload["threads"] = thread_count
+        settings_payload["options"] = _replace_diann_threads_option(settings_payload.get("options"), thread_count)
+        updated["settings"] = settings_payload
+
+    updated["options"] = _replace_diann_threads_option(updated.get("options"), thread_count)
+    updated["nextflow_args"] = _replace_diann_threads_option(updated.get("nextflow_args"), thread_count)
+    return updated
+
+
+def _replace_diann_threads_option(options, thread_count: int):
+    if not isinstance(options, list):
+        return options
+    result = []
+    index = 0
+    while index < len(options):
+        option = str(options[index]).strip()
+        if option == "--threads":
+            index += 2 if index + 1 < len(options) else 1
+            continue
+        if option.startswith("--threads="):
+            index += 1
+            continue
+        result.append(options[index])
+        index += 1
+    result.extend(["--threads", str(thread_count)])
+    return result
 
 
 def _analysis_batch_diann_inputs(batch: AnalysisBatch) -> tuple[list[str], list[str]]:
@@ -2453,7 +2556,37 @@ def _archive_diann_speclib(*, source_path, project, experiment, job, organisms, 
     uploader = uploader or project.owner
     if uploader is None:
         raise ValidationError({"diann_speclib": "A project owner is required to register a generated library."})
-    ReferenceAsset.objects.get_or_create(
+    settings_snapshot = parameters.get("settings") if isinstance(parameters.get("settings"), dict) else {}
+    reference_assets = parameters.get("reference_assets") if isinstance(parameters.get("reference_assets"), dict) else {}
+    fasta_path = str(
+        parameters.get("fasta")
+        or parameters.get("fasta_path")
+        or settings_snapshot.get("fasta")
+        or reference_assets.get("fasta_path")
+        or ""
+    ).strip()
+    fasta_asset = ReferenceAsset.objects.filter(
+        asset_type=ReferenceAssetType.FASTA,
+        storage_path=fasta_path,
+        active=True,
+    ).first() if fasta_path else None
+    library_metadata = {
+        "source": "DIA-NN generated",
+        "organisms": organisms,
+        "software_version": job.pipeline.version,
+        "analysis_batch_id": job.analysis_batch_id,
+        "builder_job_id": job.id,
+        "settings_snapshot_at": parameters.get("settings_snapshot_at", ""),
+    }
+    if fasta_asset:
+        library_metadata.update({
+            "paired_fasta_asset_id": fasta_asset.id,
+            "paired_fasta_filename": fasta_asset.filename,
+            "paired_fasta_path": fasta_asset.storage_path,
+            "paired_fasta_checksum_sha256": fasta_asset.checksum_sha256,
+            "paired_fasta_organisms": organisms,
+        })
+    library_asset, _created = ReferenceAsset.objects.get_or_create(
         storage_path=str(destination),
         defaults={
             "asset_type": ReferenceAssetType.SPECTRAL_LIBRARY,
@@ -2464,16 +2597,27 @@ def _archive_diann_speclib(*, source_path, project, experiment, job, organisms, 
             "project": project,
             "experiment": None,
             "scope": "project",
-            "metadata": {
-                "source": "DIA-NN generated",
-                "organisms": organisms,
-                "software_version": job.pipeline.version,
-                "analysis_batch_id": job.analysis_batch_id,
-                "builder_job_id": job.id,
-                "settings_snapshot_at": parameters.get("settings_snapshot_at", ""),
-            },
+            "metadata": library_metadata,
         },
     )
+    if fasta_asset:
+        current_metadata = dict(library_asset.metadata or {})
+        if any(current_metadata.get(key) != library_metadata.get(key) for key in (
+            "paired_fasta_asset_id",
+            "paired_fasta_filename",
+            "paired_fasta_path",
+            "paired_fasta_checksum_sha256",
+            "paired_fasta_organisms",
+        )):
+            current_metadata.update({key: library_metadata[key] for key in (
+                "paired_fasta_asset_id",
+                "paired_fasta_filename",
+                "paired_fasta_path",
+                "paired_fasta_checksum_sha256",
+                "paired_fasta_organisms",
+            )})
+            library_asset.metadata = current_metadata
+            library_asset.save(update_fields=["metadata", "updated_at"])
     return str(destination)
 
 
@@ -6802,7 +6946,7 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     "organisms": organisms,
                     "diann_settings": {},
                     "diann_version": data["diann_version"],
-                    "processing_preset": DIANN_PRESET_SPECLIB_BUILD,
+                    "processing_preset": DIANN_PRESET_FASTA_SEARCH,
                 }
             )
             worklist, _created = AcquisitionWorklist.objects.get_or_create(
@@ -7250,6 +7394,46 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     asset.scope = requested_scope
                     asset.experiment = experiment if requested_scope == "experiment" else None
                     asset.save(update_fields=["project", "experiment", "scope", "updated_at"])
+            fasta_asset = _find_reference_asset(
+                data.get("fasta_reference_asset_id"),
+                ReferenceAssetType.FASTA,
+                user=user,
+                project=project,
+                experiment=experiment,
+            )
+            library_asset = _find_reference_asset(
+                data.get("speclib_reference_asset_id"),
+                ReferenceAssetType.SPECTRAL_LIBRARY,
+                user=user,
+                project=project,
+                experiment=experiment,
+            )
+            if fasta_asset and library_asset:
+                fasta_metadata = fasta_asset.metadata or {}
+                organisms = fasta_metadata.get("organisms") or []
+                if isinstance(organisms, str):
+                    organisms = [organisms]
+                if not organisms:
+                    aliases = {
+                        "homo sapiens": "human",
+                        "mus musculus": "mouse",
+                        "rattus norvegicus": "rat",
+                        "sus scrofa": "pig",
+                        "saccharomyces cerevisiae": "yeast",
+                        "escherichia coli": "ecoli",
+                    }
+                    species = str(fasta_metadata.get("organism") or "").strip().lower()
+                    organisms = [aliases[species]] if species in aliases else []
+                library_metadata = dict(library_asset.metadata or {})
+                library_metadata.update({
+                    "paired_fasta_asset_id": fasta_asset.id,
+                    "paired_fasta_filename": fasta_asset.filename,
+                    "paired_fasta_path": fasta_asset.storage_path,
+                    "paired_fasta_checksum_sha256": fasta_asset.checksum_sha256,
+                    "paired_fasta_organisms": organisms,
+                })
+                library_asset.metadata = library_metadata
+                library_asset.save(update_fields=["metadata", "updated_at"])
         preset_name = _normalize_diann_preset_name(data.get("processing_preset", ""))
         preset_settings = normalize_diann_settings(_diann_settings_for_preset(preset_name))
         user_settings = normalize_diann_settings(_ensure_dict(data.get("diann_settings"), field_name="diann_settings"))
@@ -7285,12 +7469,35 @@ class ProjectViewSet(AuthenticatedModelViewSet):
         generate_speclib = _boolish(effective_settings.get("generate_speclib"))
         fasta_search = _boolish(effective_settings.get("fasta_search"))
         if speclib_mode == "reuse":
-            library_source = "preferred_speclib_path"
-            fasta_path = ""
-            library_path = str((reference_assets.get("speclib_asset") or {}).get("path") or "")
+            is_presaved_pair = preset_name in {DIANN_PRESET_HUMAN_SPECLIB, DIANN_PRESET_HYE_SPECLIB}
+            library_source = "presaved_reference_path" if is_presaved_pair else "preferred_speclib_path"
+            library_path = str(
+                (reference_assets.get("speclib_asset") or {}).get("path")
+                or reference_assets.get("speclib_path")
+                or ""
+            )
+            if is_presaved_pair:
+                expected_organisms = {"human"} if preset_name == DIANN_PRESET_HUMAN_SPECLIB else {"human", "yeast", "ecoli"}
+                if set(reference_assets.get("organisms") or []) != expected_organisms:
+                    raise ValidationError({"organisms": f"{preset_name} requires {', '.join(sorted(expected_organisms))}."})
+                fasta_path = str(reference_assets.get("fasta_path") or "").strip()
+                if not fasta_path or not Path(fasta_path).is_file():
+                    raise ValidationError({"fasta_path": f"The saved FASTA is unavailable: {fasta_path or '(not set)'}"})
+                if not library_path or not Path(library_path).is_file():
+                    raise ValidationError({"speclib_path": f"The saved spectral library is unavailable: {library_path or '(not set)'}"})
+                fasta_search = True
+            else:
+                fasta_path = ""
+                fasta_search = False
             out_library = ""
             generate_speclib = False
-            fasta_search = False
+        elif speclib_mode == "fasta_search":
+            fasta_path = str(reference_assets.get("fasta_path") or fasta_path).strip()
+            library_path = ""
+            library_source = ""
+            out_library = ""
+            generate_speclib = False
+            fasta_search = True
         elif speclib_mode == "smoke":
             fasta_path = ""
             library_path = ""
@@ -7420,10 +7627,10 @@ class ProjectViewSet(AuthenticatedModelViewSet):
                     "organisms": selected_organisms,
                     "diann_settings": {},
                     "diann_version": "2.7.0",
-                    "processing_preset": DIANN_PRESET_SPECLIB_BUILD,
+                    "processing_preset": DIANN_PRESET_FASTA_SEARCH,
                 }
             )
-            processing_preset = DIANN_PRESET_SPECLIB_BUILD
+            processing_preset = DIANN_PRESET_FASTA_SEARCH
             diann_version = "2.7.0"
             speclib_mode = _diann_speclib_mode(processing_preset)
             source = "site_defaults"
@@ -8777,6 +8984,59 @@ class ReferenceAssetViewSet(AuthenticatedModelViewSet):
             | Q(project_id__in=project_ids)
             | Q(experiment__project_id__in=project_ids)
         ).distinct()
+
+    @action(detail=True, methods=["post"], url_path="pair-fasta")
+    def pair_fasta(self, request, pk=None):
+        """Record which FASTA a spectral library was generated or selected for."""
+        library = self.get_object()
+        if library.asset_type != ReferenceAssetType.SPECTRAL_LIBRARY:
+            raise ValidationError({"asset": "Choose a spectral-library asset."})
+        if library.project_id:
+            if not _can_manage_project_diann(request.user, library.project):
+                raise PermissionDenied("Only project DIA-NN managers can pair reference assets.")
+        elif not is_admin(request.user) and library.uploaded_by_id != request.user.id:
+            raise PermissionDenied("Only the uploader or an administrator can pair this reference asset.")
+
+        fasta_id = _int_or_none(request.data.get("fasta_reference_asset_id"))
+        if not fasta_id:
+            raise ValidationError({"fasta_reference_asset_id": "Choose the FASTA associated with this library."})
+        fasta = _find_reference_asset(
+            fasta_id,
+            ReferenceAssetType.FASTA,
+            user=request.user,
+            project=library.project,
+            experiment=library.experiment,
+        )
+        if not fasta:
+            raise ValidationError({"fasta_reference_asset_id": "The selected FASTA is unavailable."})
+
+        fasta_metadata = fasta.metadata or {}
+        organisms = fasta_metadata.get("organisms") or []
+        if isinstance(organisms, str):
+            organisms = [organisms]
+        if not organisms:
+            species = str(fasta_metadata.get("organism") or "").strip().lower()
+            organism_aliases = {
+                "homo sapiens": "human",
+                "mus musculus": "mouse",
+                "rattus norvegicus": "rat",
+                "sus scrofa": "pig",
+                "saccharomyces cerevisiae": "yeast",
+                "escherichia coli": "ecoli",
+            }
+            if species in organism_aliases:
+                organisms = [organism_aliases[species]]
+        metadata = dict(library.metadata or {})
+        metadata.update({
+            "paired_fasta_asset_id": fasta.id,
+            "paired_fasta_filename": fasta.filename,
+            "paired_fasta_path": fasta.storage_path,
+            "paired_fasta_checksum_sha256": fasta.checksum_sha256,
+            "paired_fasta_organisms": organisms,
+        })
+        library.metadata = metadata
+        library.save(update_fields=["metadata", "updated_at"])
+        return Response(self.get_serializer(library).data)
 
     @action(detail=True, methods=["post"], url_path="set-active")
     def set_active(self, request, pk=None):

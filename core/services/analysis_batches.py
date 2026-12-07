@@ -259,8 +259,10 @@ def _snapshot_parameters(
     performance = dict(tags.get("performance") or {})
     reference_organisms = normalize_organisms(base_references.get("organisms") or parameters.get("organisms") or organisms)
     organism_changed = reference_organisms != organisms
-    explicit_fasta = str(experimental.get("fasta") or parameters.get("fasta") or parameters.get("fasta_path") or "").strip()
-    explicit_library = str(experimental.get("library") or parameters.get("library") or "").strip()
+    explicit_fasta = str(
+        experimental.get("fasta") or current.get("fasta") or parameters.get("fasta") or parameters.get("fasta_path") or ""
+    ).strip()
+    explicit_library = str(experimental.get("library") or current.get("library") or parameters.get("library") or "").strip()
     preferred_organisms = experiment_diann.get("preferred_speclib_organisms") or project_diann.get("preferred_speclib_organisms") or []
     preferred_library = ""
     if preferred_organisms and normalize_organisms(preferred_organisms) == organisms and not organism_changed:
@@ -281,7 +283,23 @@ def _snapshot_parameters(
         reference_snapshot["spectral_library"] = {
             "path": str(path), "filename": path.name, "size_bytes": path.stat().st_size, "checksum_sha256": _sha256(path)
         }
-        parameters.update({"library": str(path), "fasta": "", "library_source": "project_reference", "generate_speclib": False, "fasta_search": False})
+        paired_fasta = ""
+        if explicit_fasta and Path(explicit_fasta).is_file() and (explicit_library or speclib_mode == "custom"):
+            paired_fasta = str(Path(explicit_fasta).resolve())
+            fasta_file = Path(paired_fasta)
+            reference_snapshot["fasta"] = {
+                "path": paired_fasta,
+                "filename": fasta_file.name,
+                "size_bytes": fasta_file.stat().st_size,
+                "checksum_sha256": _sha256(fasta_file),
+            }
+        parameters.update({
+            "library": str(path),
+            "fasta": paired_fasta,
+            "library_source": "project_reference",
+            "generate_speclib": False,
+            "fasta_search": bool(paired_fasta),
+        })
     else:
         fasta_asset = None
         if explicit_fasta and Path(explicit_fasta).is_file() and not organism_changed:
@@ -297,7 +315,14 @@ def _snapshot_parameters(
         }
         if fasta_asset:
             reference_snapshot["fasta_asset_id"] = fasta_asset.id
-        parameters.update({"fasta": str(path), "fasta_path": str(path), "library": "", "library_source": "", "generate_speclib": True, "fasta_search": True})
+        parameters.update({
+            "fasta": str(path),
+            "fasta_path": str(path),
+            "library": "",
+            "library_source": "",
+            "generate_speclib": speclib_mode == "rebuild",
+            "fasta_search": True,
+        })
 
     effective_settings = {
         **{key: value for key, value in current.items() if key != "tags"},
@@ -332,20 +357,22 @@ def _configure_batch_speclib(*, sample_jobs, rollup_job, parameters):
     if not sample_jobs:
         return
     existing_library = str(parameters.get("library") or "").strip()
-    builder = None if existing_library else sample_jobs[0]
-    library_path = existing_library or str(
-        Path(settings.RESULTS_ROOT) / "jobs" / str(sample_jobs[0].id) / "search-library.predicted.speclib"
+    builder = None if existing_library or not parameters.get("generate_speclib") else sample_jobs[0]
+    library_path = existing_library or (
+        str(Path(settings.RESULTS_ROOT) / "jobs" / str(sample_jobs[0].id) / "search-library.predicted.speclib")
+        if builder else ""
     )
     for job in sample_jobs:
         metadata = dict(job.metadata or {})
         if builder and job.pk == builder.pk:
             metadata["diann_library_builder"] = True
-        else:
+        elif existing_library:
             metadata["diann_library_path"] = library_path
-            if builder:
-                metadata["depends_on_job_ids"] = list(
-                    dict.fromkeys([*(metadata.get("depends_on_job_ids") or []), builder.pk])
-                )
+        elif builder:
+            metadata["diann_library_path"] = library_path
+            metadata["depends_on_job_ids"] = list(
+                dict.fromkeys([*(metadata.get("depends_on_job_ids") or []), builder.pk])
+            )
         job.metadata = metadata
         job.save(update_fields=["metadata", "updated_at"])
     rollup_metadata = dict(rollup_job.metadata or {})

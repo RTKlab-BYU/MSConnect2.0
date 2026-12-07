@@ -38,6 +38,7 @@ import {
   fetchDiannPresets,
   createDiannPreset,
   fetchReferenceAssets,
+  pairReferenceAssetWithFasta,
   uploadReferenceAsset,
   retrieveProjectUniProtFasta,
   fetchProjectDiannPreflight,
@@ -69,6 +70,17 @@ import type { AcquisitionWorklist, AnalysisBatch, FileMatchException, FindingsWo
 import { isOperatorRole } from "@/lib/ui-surface";
 
 const runStatusOptions = ["planned", "acquired", "imported", "processed", "failed"] as const;
+const DIANN_PREBUILT_ROOT = "/data/shared/reference-assets/diann-presets";
+const DIANN_HYE_FASTA = `${DIANN_PREBUILT_ROOT}/fasta/HYE_Apr_2024_uniprot-reviewed.fasta`;
+const DIANN_HYE_SPECLIB = `${DIANN_PREBUILT_ROOT}/speclib/report-lib_HYE.speclib`;
+const DIANN_HUMAN_FASTA = `${DIANN_PREBUILT_ROOT}/fasta/uniprot-reviewed_yes+taxonomy_9606_07052020.fasta`;
+const DIANN_HUMAN_SPECLIB = `${DIANN_PREBUILT_ROOT}/speclib/report-lib_HUMAN.speclib`;
+const DIANN_PREBUILT_EXTRA_OPTIONS = [
+  "--verbose", "1", "--min-fr-mz", "200", "--max-fr-mz", "1800", "--met-excision",
+  "--min-pep-len", "7", "--max-pep-len", "30", "--min-pr-mz", "300", "--max-pr-mz", "1800",
+  "--min-pr-charge", "1", "--max-pr-charge", "4", "--cut", "K*,R*", "--missed-cleavages", "1",
+  "--unimod4", "--relaxed-prot-inf", "--rt-profiling",
+];
 
 function runProgressStatus(row: ProjectResearcherRun): string {
   if (row.run.status === "failed" || row.raw_file?.status === "failed" || row.processing_job?.status === "failed") return "failed";
@@ -131,6 +143,24 @@ function fastaPathFromSettings(settings: Record<string, unknown> | undefined): s
   const experimental = tags.experimental && typeof tags.experimental === "object" ? tags.experimental as Record<string, unknown> : {};
   const value = typeof direct === "string" ? direct : experimental.fasta;
   return typeof value === "string" ? value : "";
+}
+
+function prebuiltDiannSettings(fasta: string, library: string) {
+  return {
+    fasta,
+    library,
+    threads: 10,
+    report: "diann-report.parquet",
+    q_value: 0.01,
+    matrices: true,
+    individual_reports: false,
+    individual_mass_acc: true,
+    individual_windows: true,
+    generate_speclib: false,
+    fasta_search: true,
+    out_library: "",
+    extra_options: DIANN_PREBUILT_EXTRA_OPTIONS,
+  };
 }
 
 function organismsForReference(asset: { filename: string; metadata: Record<string, unknown> }): string[] {
@@ -201,16 +231,18 @@ export default function ProjectWorkspacePage() {
   const [analysisExecutor, setAnalysisExecutor] = useState<"local" | "slurm">("local");
   const [analysisOrganism, setAnalysisOrganism] = useState("metadata");
   const [presetExperimentId, setPresetExperimentId] = useState(isExperimentRoute ? String(experimentId) : "");
-  const [speclibMode, setSpeclibMode] = useState<"reuse" | "rebuild" | "custom">("reuse");
+  const [speclibMode, setSpeclibMode] = useState<"reuse" | "rebuild" | "custom" | "human_saved" | "hye_saved">("reuse");
   const [speclibPath, setSpeclibPath] = useState("");
   const [reanalyzeMode, setReanalyzeMode] = useState<"run" | "batch">("batch");
   const [reanalyzeRunId, setReanalyzeRunId] = useState("");
   const [advancedSettings, setAdvancedSettings] = useState(JSON.stringify(defaultDiannSettings, null, 2));
   const [selectedDiannPresetId, setSelectedDiannPresetId] = useState("default");
   const [fastaSelection, setFastaSelection] = useState("none");
+  const [speclibSelection, setSpeclibSelection] = useState("none");
   const diannSettingsHydratedFor = useRef("");
   const [fastaAddOpen, setFastaAddOpen] = useState(false);
   const [fastaUploadFile, setFastaUploadFile] = useState<File | null>(null);
+  const [speclibUploadFile, setSpeclibUploadFile] = useState<File | null>(null);
   const [uniprotOrganisms, setUniprotOrganisms] = useState<string[]>(["human", "yeast", "ecoli"]);
   const [newPresetName, setNewPresetName] = useState("");
   const [presetEdited, setPresetEdited] = useState(false);
@@ -385,6 +417,11 @@ export default function ProjectWorkspacePage() {
   const referenceAssets = referenceAssetsQuery.data?.results ?? [];
   const selectedDiannPreset = diannPresets.find((preset) => String(preset.id) === selectedDiannPresetId);
   const fastaAssets = referenceAssets.filter((asset) => asset.active && (asset.asset_type.toLowerCase().includes("fasta") || asset.filename.toLowerCase().endsWith(".fasta") || asset.filename.toLowerCase().endsWith(".fa")));
+  const speclibAssets = referenceAssets.filter((asset) => asset.active && asset.asset_type === "spectral_library");
+  const humanPairedSpeclib = speclibAssets.find((asset) => {
+    const organisms = asset.metadata.paired_fasta_organisms;
+    return Array.isArray(organisms) && organisms.includes("human");
+  });
   const diannTargetExperimentId = isExperimentRoute ? experimentId : Number(presetExperimentId) || 0;
   const savedDiannSettings = preflightQuery.data?.sample_type_presets.real_sample ?? preflightQuery.data?.settings;
   const savedFastaPath = fastaPathFromSettings(savedDiannSettings);
@@ -414,9 +451,12 @@ export default function ProjectWorkspacePage() {
       : [];
     const inferredAsset = inferredAssets.length === 1 ? inferredAssets[0] : undefined;
     setFastaSelection(matchingAsset ? String(matchingAsset.id) : inferredAsset ? String(inferredAsset.id) : fastaPath ? "saved-path" : "none");
+    const libraryPath = String(settings?.library ?? "");
+    const matchingLibrary = speclibAssets.find((asset) => asset.storage_path.replace(/\\/g, "/").toLowerCase() === libraryPath.replace(/\\/g, "/").toLowerCase());
+    setSpeclibSelection(matchingLibrary ? String(matchingLibrary.id) : "none");
     const presetId = preflightQuery.data.sample_type_preset_refs.real_sample;
     setSelectedDiannPresetId(presetId ? String(presetId) : "default");
-  }, [diannTargetExperimentId, fastaAssets, preflightQuery.data, projectId, referenceAssetsQuery.isLoading]);
+  }, [diannTargetExperimentId, fastaAssets, preflightQuery.data, projectId, referenceAssetsQuery.isLoading, speclibAssets]);
 
   useEffect(() => {
     setRunPage(1);
@@ -564,9 +604,38 @@ export default function ProjectWorkspacePage() {
         baseSettings = parsed as Record<string, unknown>;
       }
       const fasta = fastaAssets.find((asset) => String(asset.id) === fastaSelection);
+      const spectralLibrary = speclibAssets.find((asset) => String(asset.id) === speclibSelection);
+      if (spectralLibrary && !fasta) {
+        throw new Error("Choose a registered FASTA before pairing a spectral library with it.");
+      }
       const settings = { ...baseSettings };
       if (fasta) settings["fasta"] = fasta.storage_path;
       else if (fastaSelection === "none") settings["fasta"] = "";
+      const settingsTags = settings.tags && typeof settings.tags === "object" ? settings.tags as Record<string, unknown> : {};
+      const experimentalSettings = settingsTags.experimental && typeof settingsTags.experimental === "object"
+        ? settingsTags.experimental as Record<string, unknown>
+        : {};
+      if (spectralLibrary) {
+        settings["library"] = spectralLibrary.storage_path;
+        settings["generate_speclib"] = false;
+        settings["fasta_search"] = false;
+        settings["tags"] = {
+          ...settingsTags,
+          experimental: {
+            ...experimentalSettings,
+            library: spectralLibrary.storage_path,
+            generate_speclib: false,
+            fasta_search: false,
+          },
+        };
+        await pairReferenceAssetWithFasta(Number(spectralLibrary.id), Number(fasta?.id));
+      } else if (!presetEdited) {
+        settings["library"] = "";
+        settings["tags"] = {
+          ...settingsTags,
+          experimental: { ...experimentalSettings, library: "" },
+        };
+      }
       const fastaOrganisms = fasta ? organismsForReference(fasta) : [];
       const organisms = fastaOrganisms.length ? fastaOrganisms : preflightQuery.data?.organisms ?? [];
       let preset = selectedDiannPreset ?? null;
@@ -587,6 +656,7 @@ export default function ProjectWorkspacePage() {
       return { result, preset, saved: Boolean(name) };
     },
     onSuccess: async ({ preset, saved }) => {
+      await queryClient.invalidateQueries({ queryKey: ["reference-assets"] });
       if (saved) {
         await queryClient.invalidateQueries({ queryKey: queryKeys.diannPresets({ project: projectId, page: 1, page_size: 100 }) });
         if (preset) setSelectedDiannPresetId(String(preset.id));
@@ -609,6 +679,24 @@ export default function ProjectWorkspacePage() {
       setFastaUploadFile(null);
       setFastaAddOpen(false);
       setRerunNotice(`Added FASTA ${asset.filename}.`);
+    },
+  });
+  const speclibUploadMutation = useMutation({
+    mutationFn: () => {
+      if (!speclibUploadFile) throw new Error("Choose a spectral-library file to upload.");
+      return uploadReferenceAsset(
+        speclibUploadFile,
+        "spectral_library",
+        "project",
+        projectId,
+        isExperimentRoute ? experimentId : Number(presetExperimentId) || undefined,
+      );
+    },
+    onSuccess: async (asset) => {
+      await queryClient.invalidateQueries({ queryKey: ["reference-assets"] });
+      setSpeclibSelection(String(asset.id));
+      setSpeclibUploadFile(null);
+      setRerunNotice(`Added spectral library ${asset.filename}. Select its FASTA and save to register the pair.`);
     },
   });
   const uniprotFastaMutation = useMutation({
@@ -637,14 +725,22 @@ export default function ProjectWorkspacePage() {
       const organismOptions: Record<string, string[]> = {
         hye: ["human", "yeast", "ecoli"], human: ["human"], pig: ["pig"], rat: ["rat"], mouse: ["mouse"],
       };
+      const usePairedHumanLibrary = speclibMode === "human_saved";
+      const useHyeLibrary = speclibMode === "hye_saved";
+      const pairedHumanFasta = String(humanPairedSpeclib?.metadata.paired_fasta_path ?? DIANN_HUMAN_FASTA);
+      const presetSettings = usePairedHumanLibrary
+        ? prebuiltDiannSettings(pairedHumanFasta, humanPairedSpeclib?.storage_path ?? DIANN_HUMAN_SPECLIB)
+        : useHyeLibrary ? prebuiltDiannSettings(DIANN_HYE_FASTA, DIANN_HYE_SPECLIB) : null;
       return reanalyzeProject(projectId, {
         executor: analysisExecutor,
         ...(isExperimentRoute ? { experiment: experimentId } : {}),
-        ...(analysisOrganism === "metadata" ? {} : { organisms: organismOptions[analysisOrganism] }),
-        diann_settings: presetEdited ? diannSettings : {},
+        ...(usePairedHumanLibrary ? { organisms: ["human"] } : useHyeLibrary ? { organisms: ["human", "yeast", "ecoli"] } : analysisOrganism === "metadata" ? {} : { organisms: organismOptions[analysisOrganism] }),
+        diann_settings: presetSettings ?? (presetEdited ? diannSettings : {}),
         sample_type: "real_sample",
-        speclib_mode: speclibMode,
-        ...(speclibMode === "custom" ? { speclib_path: speclibPath.trim() } : {}),
+        speclib_mode: usePairedHumanLibrary || useHyeLibrary ? "custom" : speclibMode,
+        ...(usePairedHumanLibrary || useHyeLibrary
+          ? { speclib_path: presetSettings?.library ?? "" }
+          : speclibMode === "custom" ? { speclib_path: speclibPath.trim() } : {}),
       });
     },
     onSuccess: async (batches: AnalysisBatch[]) => {
@@ -1016,11 +1112,13 @@ export default function ProjectWorkspacePage() {
                 <SelectItem value="mouse">Mouse</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={speclibMode} onValueChange={(value) => setSpeclibMode(value as "reuse" | "rebuild" | "custom")}>
+            <Select value={speclibMode} onValueChange={(value) => setSpeclibMode(value as "reuse" | "rebuild" | "custom" | "human_saved" | "hye_saved")}>
               <SelectTrigger className="w-56" aria-label="Spectral library mode"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="reuse">Reuse project library / build if needed</SelectItem>
                 <SelectItem value="rebuild">Build a new project library</SelectItem>
+                <SelectItem value="human_saved">Human w/ speclib</SelectItem>
+                <SelectItem value="hye_saved">HYE w/ speclib</SelectItem>
                 <SelectItem value="custom">Use shared library path</SelectItem>
               </SelectContent>
             </Select>
@@ -1140,6 +1238,18 @@ export default function ProjectWorkspacePage() {
             <label className="grid max-w-xl gap-1 text-sm font-medium">FASTA / organism
               <Select value={fastaSelection} onValueChange={(value) => { if (value === "__add_fasta__") { setFastaAddOpen(true); return; } setFastaSelection(value); }}><SelectTrigger aria-label="Choose a FASTA"><SelectValue placeholder="No FASTA selected" /></SelectTrigger><SelectContent><SelectItem value="none">No FASTA selected</SelectItem>{fastaSelection === "saved-path" && savedFastaPath ? <SelectItem value="saved-path">Saved FASTA path · {savedFastaFilename || savedFastaPath}</SelectItem> : null}{fastaAssets.map((asset) => <SelectItem key={asset.id} value={String(asset.id)}>{organismLabelForReference(asset)}</SelectItem>)}<SelectItem value="__add_fasta__">＋ Add FASTA…</SelectItem></SelectContent></Select>
             </label>
+            <label className="grid max-w-xl gap-1 text-sm font-medium">Spectral library for this FASTA
+              <Select value={speclibSelection} onValueChange={setSpeclibSelection}><SelectTrigger aria-label="Choose a spectral library"><SelectValue placeholder="Build from FASTA or choose a saved library" /></SelectTrigger><SelectContent><SelectItem value="none">Build from FASTA / use current workflow</SelectItem>{speclibAssets.map((asset) => <SelectItem key={asset.id} value={String(asset.id)}>{asset.filename}</SelectItem>)}</SelectContent></Select>
+              <span className="text-xs font-normal text-muted-foreground">Choose a registered library, then save and apply. MSConnect records the FASTA checksum with the library and includes both in the saved DIA-NN preset.</span>
+            </label>
+            <div className="grid max-w-xl gap-2 rounded-md border bg-muted/30 p-3">
+              <div className="text-sm font-semibold">Add a spectral library</div>
+              <input type="file" accept=".speclib,.parquet,.tsv,.lib" aria-label="Choose spectral library to upload" onChange={(event) => setSpeclibUploadFile(event.target.files?.[0] ?? null)} />
+              <Button type="button" variant="secondary" className="w-fit" disabled={!canManageDiann || !speclibUploadFile || speclibUploadMutation.isPending} onClick={() => speclibUploadMutation.mutate()}>
+                <FileUp className="h-4 w-4" />{speclibUploadMutation.isPending ? "Uploading…" : "Upload spectral library"}
+              </Button>
+              {speclibUploadMutation.error instanceof Error ? <p role="alert" className="text-sm text-destructive">{speclibUploadMutation.error.message}</p> : null}
+            </div>
             {fastaAddOpen ? <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
               <div className="grid gap-2 sm:col-span-2"><div className="text-sm font-semibold">Organisms in this FASTA</div><div className="grid grid-cols-2 gap-1 sm:grid-cols-3">{([['human', 'Human · Homo sapiens'], ['mouse', 'Mouse · Mus musculus'], ['rat', 'Rat · Rattus norvegicus'], ['pig', 'Pig · Sus scrofa'], ['yeast', 'Yeast · Saccharomyces cerevisiae'], ['ecoli', 'E. coli · Escherichia coli']] as const).map(([organism, label]) => <label key={organism} className="flex items-center gap-2 rounded border px-2 py-1.5 text-xs"><input type="checkbox" checked={uniprotOrganisms.includes(organism)} onChange={(event) => setUniprotOrganisms((current) => event.target.checked ? [...new Set([...current, organism])] : current.filter((item) => item !== organism))} />{label}</label>)}</div><p className="text-xs text-muted-foreground">Select any combination. The selection tags uploaded files and builds combined UniProt FASTAs.</p></div>
               <div className="grid content-start gap-2"><div className="text-sm font-semibold">Upload a FASTA</div><input type="file" accept=".fasta,.fa,.faa,.fna" aria-label="Choose FASTA file to upload" onChange={(event) => setFastaUploadFile(event.target.files?.[0] ?? null)} /><Button type="button" variant="secondary" className="w-fit" disabled={!fastaUploadFile || !uniprotOrganisms.length || !canManageDiann || fastaUploadMutation.isPending} onClick={() => fastaUploadMutation.mutate()}><FileUp className="h-4 w-4" />{fastaUploadMutation.isPending ? "Uploading…" : "Upload FASTA"}</Button></div>
@@ -1153,7 +1263,7 @@ export default function ProjectWorkspacePage() {
               <summary className="cursor-pointer text-sm font-semibold">Advanced DIA-NN settings</summary>
               <div className="mt-3 grid gap-4">
                 <p className="text-xs text-muted-foreground">Adjust the general starting settings or load a saved project preset. QC/HYE settings are administered separately and remain locked here.</p>
-                {diannPresets.length ? <div className="grid gap-2"><div className="text-sm font-medium">Saved presets</div><div className="flex flex-wrap gap-2">{diannPresets.map((preset) => <Button key={preset.id} type="button" size="sm" variant={String(preset.id) === selectedDiannPresetId ? "default" : "secondary"} aria-pressed={String(preset.id) === selectedDiannPresetId} onClick={() => { setSelectedDiannPresetId(String(preset.id)); setAdvancedSettings(JSON.stringify(preset.settings, null, 2)); const presetFastaPath = fastaPathFromSettings(preset.settings); const presetFasta = fastaAssets.find((asset) => asset.storage_path.replace(/\\/g, "/").toLowerCase() === presetFastaPath.replace(/\\/g, "/").toLowerCase()); setFastaSelection(presetFasta ? String(presetFasta.id) : presetFastaPath ? "saved-path" : "none"); setPresetEdited(false); }}>{preset.name}{preset.project ? "" : " · base"}</Button>)}</div><Button type="button" size="sm" variant="ghost" className="w-fit" onClick={() => { setSelectedDiannPresetId("default"); setAdvancedSettings(JSON.stringify(defaultDiannSettings, null, 2)); setFastaSelection("none"); setPresetEdited(true); }}>Use general defaults</Button></div> : null}
+                {diannPresets.length ? <div className="grid gap-2"><div className="text-sm font-medium">Saved presets</div><div className="flex flex-wrap gap-2">{diannPresets.map((preset) => <Button key={preset.id} type="button" size="sm" variant={String(preset.id) === selectedDiannPresetId ? "default" : "secondary"} aria-pressed={String(preset.id) === selectedDiannPresetId} onClick={() => { setSelectedDiannPresetId(String(preset.id)); setAdvancedSettings(JSON.stringify(preset.settings, null, 2)); const presetFastaPath = fastaPathFromSettings(preset.settings); const presetFasta = fastaAssets.find((asset) => asset.storage_path.replace(/\\/g, "/").toLowerCase() === presetFastaPath.replace(/\\/g, "/").toLowerCase()); setFastaSelection(presetFasta ? String(presetFasta.id) : presetFastaPath ? "saved-path" : "none"); const presetLibraryPath = String(preset.settings.library ?? ""); const presetLibrary = speclibAssets.find((asset) => asset.storage_path.replace(/\\/g, "/").toLowerCase() === presetLibraryPath.replace(/\\/g, "/").toLowerCase()); setSpeclibSelection(presetLibrary ? String(presetLibrary.id) : "none"); setPresetEdited(false); }}>{preset.name}{preset.project ? "" : " · base"}</Button>)}</div><Button type="button" size="sm" variant="ghost" className="w-fit" onClick={() => { setSelectedDiannPresetId("default"); setAdvancedSettings(JSON.stringify(defaultDiannSettings, null, 2)); setFastaSelection("none"); setSpeclibSelection("none"); setPresetEdited(true); }}>Use general defaults</Button></div> : null}
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   <label className="grid gap-1 text-sm">Q-value threshold<Select value={String(diannSettingsForm.q_value ?? 0.01)} onValueChange={(value) => updateDiannSetting("q_value", Number(value))}><SelectTrigger aria-label="DIA-NN q-value threshold"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="0.001">0.001</SelectItem><SelectItem value="0.005">0.005</SelectItem><SelectItem value="0.01">0.01</SelectItem></SelectContent></Select></label>
                   {([['mass_acc', 'MS2 mass accuracy'], ['mass_acc_ms1', 'MS1 mass accuracy']] as const).map(([key, label]) => <label key={key} className="grid gap-1 text-sm">{label} (ppm)<input className="h-10 rounded-md border bg-background px-3 tabular-nums" type="number" min="1" max="100" step="1" value={Number(diannSettingsForm[key] ?? (key === "mass_acc" ? 15 : 10))} onChange={(event) => updateDiannSetting(key, Number(event.target.value))} /></label>)}

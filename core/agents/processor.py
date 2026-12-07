@@ -163,7 +163,7 @@ def prepare_job_execution(job_payload: dict, *, results_root: Path) -> PreparedJ
         default_threads = min(2, max(1, os.cpu_count() or 1))
         threads = int(performance.get("threads") or experimental.get("threads") or parameters.get("threads") or default_threads)
         command.extend(["--threads", str(max(1, threads))])
-        if job_metadata.get("diann_library_builder"):
+        if job_metadata.get("diann_library_builder") or parameters.get("generate_speclib"):
             command.append("--generate_speclib")
         command.extend(str(value) for value in (parameters.get("nextflow_args") or []))
         result_files = parameters.get("result_files") or {}
@@ -173,7 +173,7 @@ def prepare_job_execution(job_payload: dict, *, results_root: Path) -> PreparedJ
             {"artifact_type": "other", "path": str(results_dir / "diann-workflow-manifest.json"), "format": "json", "metadata": {"role": "diann_workflow_manifest"}},
             *list(parameters.get("artifact_files") or []),
         ]
-        if parameters.get("fasta") and not parameters.get("library"):
+        if parameters.get("generate_speclib") and parameters.get("fasta") and not parameters.get("library"):
             artifact_files.append({
                 "artifact_type": "other",
                 "path": str(results_dir / "search-library.predicted.speclib"),

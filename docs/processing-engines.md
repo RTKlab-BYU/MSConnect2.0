@@ -51,6 +51,8 @@ Linux DIA-NN workers consume mzML for Thermo `.raw` acquisitions. With `MSCONNEC
 
 Reference FASTA and SPECLIB uploads from project setup are stored under `PROCESSOR_SHARED_STORAGE_ROOT/reference-assets/`, content-addressed by checksum, and shared by workers. An uploaded reference is attached to the project or experiment; the analysis batch snapshots its checksum and verifies that the referenced file still exists before queuing.
 
+Local-backend DIA-NN jobs use the site-enforced `MSCONNECT_LOCAL_DIANN_THREADS` value (default `6`) when the API assigns a job to a processor. This applies to saved worklist plans and reanalysis snapshots. Slurm-backend jobs keep the thread count in their own job settings so local CPU policy does not constrain HPC allocations.
+
 ## BYU Slurm Executor
 
 The `processor-slurm` Compose profile runs a lightweight API agent on a network host. It claims only jobs marked for the Slurm backend, stages raw inputs and references to an HPC scratch directory with `rsync`, submits an Apptainer command with `sbatch`, renews its API lease while Slurm runs, and syncs all result files back into the shared `RESULTS_ROOT` before completing the job. Reference assets are cached on the HPC shared filesystem by SHA-256, and raw inputs are cached for the lifetime of each analysis batch so individual jobs and the experiment rollup do not repeatedly transfer the same files. Batch input staging is removed after a successful rollup; shared reference cache entries persist for reuse. The remote root must be visible to every compute node; raw/reference sources must be mounted into the agent at their configured paths.

@@ -42,7 +42,16 @@ const conditionStyles: Record<string, string> = {
 };
 const DIANN_PRESET_SPECLIB_BUILD = "DIA-NN speclib build";
 const DIANN_PRESET_SPECLIB_REUSE = "DIA-NN speclib reuse";
+const DIANN_PRESET_HUMAN_SPECLIB = "Human w/ speclib";
+const DIANN_PRESET_HYE_SPECLIB = "HYE w/ speclib";
+const DIANN_PRESET_FASTA_SEARCH = "DIA-NN FASTA search";
 const DIANN_PRESET_SMOKE = "DIA-NN smoke test";
+const DIANN_REFERENCE_ROOT = "/data/shared/reference-assets/diann-presets";
+const DEFAULT_FASTA_PATH = "/data/shared/reference-assets/fasta/6f/6f649d9224beabad4285cbed762455367f5d0387c0862bacd7314449c517f417_Homo_sapiens_UP000005640_2026-11-11.fasta";
+const HYE_FASTA_PATH = `${DIANN_REFERENCE_ROOT}/fasta/HYE_Apr_2024_uniprot-reviewed.fasta`;
+const HYE_SPECLIB_PATH = `${DIANN_REFERENCE_ROOT}/speclib/report-lib_HYE.speclib`;
+const HUMAN_FASTA_PATH = `${DIANN_REFERENCE_ROOT}/fasta/uniprot-reviewed_yes+taxonomy_9606_07052020.fasta`;
+const HUMAN_SPECLIB_PATH = `${DIANN_REFERENCE_ROOT}/speclib/report-lib_HUMAN.speclib`;
 const shieldHumanFastaPath = "/Volumes/T7_Shield/msconnect/shared/reference/human.fasta";
 const shieldHumanSpeclibPath = "/Volumes/T7_Shield/msconnect/shared/reference/human.speclib";
 const shieldHumanDemoRows = [
@@ -104,9 +113,9 @@ export default function ProjectsPage() {
   const [hyeInterval, setHyeInterval] = useState("10");
   const [instrumentConfiguration, setInstrumentConfiguration] = useState("none");
   const [organisms, setOrganisms] = useState(["human", "yeast", "ecoli"]);
-  const [processingPreset, setProcessingPreset] = useState(DIANN_PRESET_SPECLIB_BUILD);
-  const [fastaPath, setFastaPath] = useState("/data/shared/reference/human.fasta");
-  const [speclibPath, setSpeclibPath] = useState("/data/shared/reference/human.speclib");
+  const [processingPreset, setProcessingPreset] = useState(DIANN_PRESET_FASTA_SEARCH);
+  const [fastaPath, setFastaPath] = useState(DEFAULT_FASTA_PATH);
+  const [speclibPath, setSpeclibPath] = useState("");
   const [fastaUploadName, setFastaUploadName] = useState("");
   const [speclibUploadName, setSpeclibUploadName] = useState("");
   const [fastaUploadFile, setFastaUploadFile] = useState<File | null>(null);
@@ -116,7 +125,7 @@ export default function ProjectsPage() {
   const [speclibScope, setSpeclibScope] = useState<"experiment" | "project">("experiment");
   const [speclibBuildRuns, setSpeclibBuildRuns] = useState("3");
   const [diannVersion, setDiannVersion] = useState("2.0");
-  const [diannSettingsText, setDiannSettingsText] = useState(() => JSON.stringify(settingsForPreset(DIANN_PRESET_SPECLIB_BUILD), null, 2));
+  const [diannSettingsText, setDiannSettingsText] = useState(() => JSON.stringify(settingsForPreset(DIANN_PRESET_FASTA_SEARCH), null, 2));
   const [preflightPreview, setPreflightPreview] = useState<PreAcquisitionSetupPreflightResponse | null>(null);
   const [preflightError, setPreflightError] = useState("");
 
@@ -299,7 +308,7 @@ export default function ProjectsPage() {
     setHyeInterval("0");
     setInstrumentConfiguration("none");
     setOrganisms(["human"]);
-    setProcessingPreset(DIANN_PRESET_SPECLIB_BUILD);
+    setProcessingPreset(DIANN_PRESET_FASTA_SEARCH);
     setFastaPath(shieldHumanFastaPath);
     setSpeclibPath(shieldHumanSpeclibPath);
     setFastaUploadName("");
@@ -309,7 +318,7 @@ export default function ProjectsPage() {
     setFastaReferenceAssetId(null);
     setSpeclibReferenceAssetId(null);
     setDiannVersion("2.0");
-    setDiannSettingsText(JSON.stringify(settingsForPreset(DIANN_PRESET_SPECLIB_BUILD), null, 2));
+    setDiannSettingsText(JSON.stringify(settingsForPreset(DIANN_PRESET_FASTA_SEARCH), null, 2));
     setPreflightPreview(null);
     setPreflightError("");
     setStep(4);
@@ -472,6 +481,31 @@ export default function ProjectsPage() {
                             value={processingPreset}
                             onValueChange={(value) => {
                               setProcessingPreset(value);
+                              if (value === DIANN_PRESET_HUMAN_SPECLIB) {
+                                setOrganisms(["human"]);
+                                setSpeclibScope("project");
+                                setFastaPath(HUMAN_FASTA_PATH);
+                                setSpeclibPath(HUMAN_SPECLIB_PATH);
+                                setFastaUploadFile(null);
+                                setSpeclibUploadFile(null);
+                                setFastaUploadName("");
+                                setSpeclibUploadName("");
+                                setFastaReferenceAssetId(null);
+                                setSpeclibReferenceAssetId(null);
+                                setDiannVersion("2.7.0");
+                              } else if (value === DIANN_PRESET_HYE_SPECLIB) {
+                                setOrganisms(["human", "yeast", "ecoli"]);
+                                setSpeclibScope("project");
+                                setFastaPath(HYE_FASTA_PATH);
+                                setSpeclibPath(HYE_SPECLIB_PATH);
+                                setFastaUploadFile(null);
+                                setSpeclibUploadFile(null);
+                                setFastaUploadName("");
+                                setSpeclibUploadName("");
+                                setFastaReferenceAssetId(null);
+                                setSpeclibReferenceAssetId(null);
+                                setDiannVersion("2.7.0");
+                              }
                               setDiannSettingsText(JSON.stringify(settingsForPreset(value), null, 2));
                             }}
                           >
@@ -481,11 +515,14 @@ export default function ProjectsPage() {
                             <SelectContent>
                               <SelectItem value={DIANN_PRESET_SPECLIB_BUILD}>{DIANN_PRESET_SPECLIB_BUILD}</SelectItem>
                               <SelectItem value={DIANN_PRESET_SPECLIB_REUSE}>{DIANN_PRESET_SPECLIB_REUSE}</SelectItem>
+                              <SelectItem value={DIANN_PRESET_HUMAN_SPECLIB}>{DIANN_PRESET_HUMAN_SPECLIB}</SelectItem>
+                              <SelectItem value={DIANN_PRESET_HYE_SPECLIB}>{DIANN_PRESET_HYE_SPECLIB}</SelectItem>
+                              <SelectItem value={DIANN_PRESET_FASTA_SEARCH}>{DIANN_PRESET_FASTA_SEARCH}</SelectItem>
                               <SelectItem value={DIANN_PRESET_SMOKE}>{DIANN_PRESET_SMOKE}</SelectItem>
                             </SelectContent>
                           </Select>
                           <p className="text-xs font-normal text-muted-foreground">
-                            Build creates a new speclib from the shared FASTA. Reuse runs against the project speclib from an earlier pass. Smoke is a fast launcher check, not the production search path.
+                            HYE w/ speclib and Human w/ speclib use their saved library and matching FASTA. FASTA search is the temporary default and does not save a new speclib. Build creates one only when explicitly selected.
                           </p>
                         </label>
                       </div>
@@ -913,6 +950,48 @@ function toggleOrganism(value: string, setOrganisms: (updater: (current: string[
 }
 
 function settingsForPreset(preset: string) {
+  if (preset === DIANN_PRESET_HUMAN_SPECLIB || preset === DIANN_PRESET_HYE_SPECLIB) {
+    const extraOptions = [
+      "--verbose", "1", "--min-fr-mz", "200", "--max-fr-mz", "1800", "--met-excision",
+      "--min-pep-len", "7", "--max-pep-len", "30", "--min-pr-mz", "300", "--max-pr-mz", "1800",
+      "--min-pr-charge", "1", "--max-pr-charge", "4", "--cut", "K*,R*", "--missed-cleavages", "1",
+      "--unimod4", "--relaxed-prot-inf", "--rt-profiling",
+    ];
+    return {
+      tags: {
+        performance: { threads: 10 },
+        experimental: {
+          report: "diann-report.parquet",
+          q_value: 0.01,
+          matrices: true,
+          individual_reports: false,
+          individual_mass_acc: true,
+          individual_windows: true,
+          generate_speclib: false,
+          fasta_search: true,
+          out_library: "",
+          extra_options: extraOptions,
+        },
+      },
+    };
+  }
+  if (preset === DIANN_PRESET_FASTA_SEARCH) {
+    return {
+      tags: {
+        experimental: {
+          report: "diann-report.parquet",
+          q_value: 0.01,
+          matrices: true,
+          individual_reports: false,
+          individual_mass_acc: true,
+          individual_windows: true,
+          generate_speclib: false,
+          fasta_search: true,
+          out_library: "",
+        },
+      },
+    };
+  }
   if (preset === DIANN_PRESET_SMOKE) {
     return {
       tags: {
@@ -930,14 +1009,14 @@ function settingsForPreset(preset: string) {
       },
     };
   }
-  if (preset === DIANN_PRESET_SPECLIB_REUSE) {
+  if (preset === DIANN_PRESET_SPECLIB_REUSE || preset === DIANN_PRESET_HUMAN_SPECLIB) {
     return {
       tags: {
         experimental: {
           report: "diann-report.parquet",
           q_value: 0.005,
           matrices: true,
-          individual_reports: true,
+          individual_reports: false,
           individual_mass_acc: true,
           individual_windows: true,
           generate_speclib: false,
@@ -965,18 +1044,21 @@ function settingsForPreset(preset: string) {
 }
 
 function diannSpeclibModeForPreset(preset: string) {
-  if (preset === DIANN_PRESET_SPECLIB_REUSE) return "reuse";
+  if (preset === DIANN_PRESET_SPECLIB_REUSE || preset === DIANN_PRESET_HUMAN_SPECLIB || preset === DIANN_PRESET_HYE_SPECLIB) return "reuse";
+  if (preset === DIANN_PRESET_FASTA_SEARCH) return "fasta_search";
   if (preset === DIANN_PRESET_SMOKE) return "smoke";
   return "build";
 }
 
 function speclibModeLabel(mode: string) {
+  if (mode === "fasta_search") return "Search FASTA";
   if (mode === "reuse") return "Reuse speclib";
   if (mode === "smoke") return "Smoke only";
   return "Build speclib";
 }
 
 function speclibModeDetail(mode: string) {
+  if (mode === "fasta_search") return "Search the FASTA directly without saving a new speclib.";
   if (mode === "reuse") return "Use the generated project speclib for report runs.";
   if (mode === "smoke") return "Launcher check only. Not the production search path.";
   return "Generate a project speclib on the first pass.";
