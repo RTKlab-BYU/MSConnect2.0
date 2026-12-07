@@ -139,7 +139,7 @@ export default function SampleReportPage() {
         <MetricCard label="Peptides" value={metric(totals.reported_peptide_count || totals.peptide_quant_count)} detail="reported or quantified" />
       </section>
 
-      <section className="grid gap-4 xl:grid-cols-[360px_1fr]">
+      <section className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
         <Card>
           <CardHeader>
             <CardTitle>Sample Metadata</CardTitle>
@@ -412,9 +412,9 @@ export default function SampleReportPage() {
 
 function MetadataRow({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b py-2 last:border-0">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="text-right font-semibold">{value}</span>
+    <div className="flex min-w-0 items-start justify-between gap-3 border-b py-2 last:border-0">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 flex-1 break-all text-right font-semibold">{value}</span>
     </div>
   );
 }
@@ -461,6 +461,7 @@ function isResearchArtifact(path: string) {
 
 function ArtifactPreviewButton({ artifactId, filename }: { artifactId: number; filename: string }) {
   const [open, setOpen] = useState(false);
+  const [expandedPreviewColumn, setExpandedPreviewColumn] = useState<string | null>(null);
   const preview = useQuery({
     queryKey: ["processing-job-artifact-preview", artifactId],
     queryFn: () => getResource<ProcessingArtifactPreview>(`/processing-job-artifacts/${artifactId}/preview/`),
@@ -474,13 +475,42 @@ function ArtifactPreviewButton({ artifactId, filename }: { artifactId: number; f
       <DialogContent className="max-h-[85vh] w-[min(1100px,calc(100vw-2rem))] overflow-hidden">
         <DialogHeader>
           <DialogTitle className="break-all font-mono text-sm">{filename}</DialogTitle>
-          <DialogDescription>Showing the first 200 rows or 500 KB. Use the run report to review the surrounding processing context.</DialogDescription>
+          <DialogDescription>Showing the first 200 rows or 500 KB. Click a column heading to expand it; click again to collapse. Use the run report to review the surrounding processing context.</DialogDescription>
         </DialogHeader>
         <div className="max-h-[65vh] overflow-auto rounded border bg-background p-3">
           {preview.isLoading ? <div className="text-sm text-muted-foreground">Loading preview…</div> : null}
           {preview.isError ? <div className="text-sm text-destructive">This file could not be previewed.</div> : null}
           {preview.data?.content !== null && preview.data?.content !== undefined ? <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5">{preview.data.content}</pre> : null}
-          {preview.data && preview.data.content === null ? <div className="min-w-max"><table className="text-xs"><thead className="sticky top-0 bg-secondary"><tr>{preview.data.columns.map((column) => <th className="border px-2 py-1 text-left" key={column}>{column}</th>)}</tr></thead><tbody>{preview.data.rows.map((row, index) => <tr className="border-t" key={index}>{preview.data!.columns.map((column) => <td className="max-w-72 border px-2 py-1 align-top" key={column}>{String(row[column] ?? "")}</td>)}</tr>)}</tbody></table></div> : null}
+          {preview.data && preview.data.content === null ? (() => {
+            const defaultColumnWidth = 160;
+            const expandedColumnWidth = 384;
+            const tableWidth = preview.data.columns.reduce(
+              (width, column) => width + (column === expandedPreviewColumn ? expandedColumnWidth : defaultColumnWidth),
+              0,
+            );
+            return <table className="table-fixed border-separate border-spacing-0 text-xs" style={{ width: tableWidth }}>
+              <colgroup>{preview.data.columns.map((column) => <col key={column} style={{ width: column === expandedPreviewColumn ? expandedColumnWidth : defaultColumnWidth }} />)}</colgroup>
+              <thead><tr>{preview.data.columns.map((column) => {
+                const isExpanded = column === expandedPreviewColumn;
+                return <th className="sticky top-0 z-10 border bg-secondary px-2 py-1 text-left" key={column}>
+                  <button
+                    type="button"
+                    className="block w-full overflow-hidden text-ellipsis whitespace-nowrap rounded text-left font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label={`${isExpanded ? "Collapse" : "Expand"} ${column} column`}
+                    aria-expanded={isExpanded}
+                    title={`${isExpanded ? "Collapse" : "Expand"} ${column} column`}
+                    onClick={() => setExpandedPreviewColumn(isExpanded ? null : column)}
+                  >{column}</button>
+                </th>;
+              })}</tr></thead>
+              <tbody>{preview.data.rows.map((row, index) => <tr className="border-t" key={index}>{preview.data!.columns.map((column) => {
+                const value = String(row[column] ?? "");
+                return <td className="border px-2 py-1 align-top" key={column}>
+                  <div className={column === expandedPreviewColumn ? "whitespace-normal break-all" : "overflow-hidden text-ellipsis whitespace-nowrap"} title={value}>{value}</div>
+                </td>;
+              })}</tr>)}</tbody>
+            </table>;
+          })() : null}
           {preview.data?.truncated ? <p className="mt-3 text-xs text-muted-foreground">Preview is limited; the file contains more data.</p> : null}
         </div>
       </DialogContent>
