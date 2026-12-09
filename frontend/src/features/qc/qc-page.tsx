@@ -258,10 +258,7 @@ export default function QcPage() {
             <Button asChild variant="secondary" size="sm"><Link to="/qc/hye">All HYE projects</Link></Button>
             <span className="text-sm text-muted-foreground">HYE pair summaries and sequence files for the selected project.</span>
           </div>
-          <HyeAnalyticsCharts
-            ratioBoxes={details?.protein_ratio_boxes ?? []}
-            entityCounts={details?.entity_count_series ?? []}
-          />
+          <HyeAnalyticsCharts filters={qcParams} />
           {machineSummaries.length ? (
             <section className="grid gap-4">
               {machineSummaries.map((machine) => (

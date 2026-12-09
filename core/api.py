@@ -3664,7 +3664,7 @@ class QcApiMixin:
             },
         }
 
-    def hye_payload(self):
+    def hye_payload(self, graph_pairs=None):
         worklists = list(self.scoped_worklists())
         qc_entries = []
         for worklist in worklists:
@@ -3673,6 +3673,7 @@ class QcApiMixin:
                     qc_entries.append(entry)
 
         run_ids = [entry.run_id for entry in qc_entries]
+        run_acquisition_times = dict(HyeRunInfo.objects.filter(run_id__in=run_ids).values_list("run_id", "acquisition_timestamp"))
         raw_files = RawFile.objects.filter(run_id__in=run_ids).select_related("run")
         raw_files_by_run = {}
         for raw_file in raw_files.order_by("run_id", "-imported_at", "filename"):
@@ -3865,10 +3866,18 @@ class QcApiMixin:
                 pair_graph_label = label
                 a_raw_file = raw_files_by_run.get(a_entry.run_id) if a_entry else None
                 b_raw_file = raw_files_by_run.get(b_entry.run_id) if b_entry else None
-                acquisition_days = _hye_acquisition_days(
-                    (a_entry.run if a_entry else None, a_raw_file or (a_job.raw_file if a_job else None)),
-                    (b_entry.run if b_entry else None, b_raw_file or (b_job.raw_file if b_job else None)),
-                )
+                days = set()
+                for entry, raw_file, job in ((a_entry, a_raw_file, a_job), (b_entry, b_raw_file, b_job)):
+                    timestamp = run_acquisition_times.get(entry.run_id) if entry else None
+                    if timestamp is not None:
+                        if timezone.is_aware(timestamp):
+                            timestamp = timezone.localtime(timestamp)
+                        days.add(timestamp.date().isoformat())
+                    else:
+                        days.update(_hye_acquisition_days((entry.run if entry else None,
+                            raw_file or (job.raw_file if job else None))))
+                acquisition_days = sorted(days)
+                plot_ratios = {}
                 for organism in matrix_ratios if use_matrices else targets:
                     if use_matrices:
                         ratio_values = matrix_ratios[organism]
@@ -3880,6 +3889,7 @@ class QcApiMixin:
                             for accession in set(a_values).intersection(b_values)
                             if a_values[accession] > 0 and b_values[accession] > 0
                         ]
+                    plot_ratios[organism] = ratio_values
                     box = _hye_boxplot_summary(ratio_values)
                     if box:
                         protein_ratio_boxes.append(
@@ -3909,6 +3919,12 @@ class QcApiMixin:
                     }
                 else:
                     counts = None
+                if graph_pairs is not None and (counts is not None or any(plot_ratios.values())):
+                    from capabilities.hye.plot_renderer import PairPlotData
+                    graph_pairs.append(PairPlotData(
+                        key=pair_key, acquisition_days=tuple(acquisition_days),
+                        log2_ratios=plot_ratios, counts=counts or {},
+                    ))
                 if counts is not None:
                     entity_count_series.append({"pair_key": pair_key, "pair_label": pair_graph_label, "acquisition_days": acquisition_days, **counts})
 

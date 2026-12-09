@@ -647,3 +647,11 @@ export function fetchHyeGraphs(): Promise<HyeGraphList> {
 export function generateHyeGraphs(): Promise<{ stage: string; graph_paths: string[] }> {
   return postResource<{ stage: string; graph_paths: string[] }>("/capabilities/hye/pipeline/", { stage: "graphs" });
 }
+
+export function fetchProjectHyeGraphs(params: ListParams): Promise<HyeGraphList> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
+  });
+  return getResource<HyeGraphList>(`/capabilities/hye/project-graphs/?${query}`);
+}

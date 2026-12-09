@@ -655,8 +655,7 @@ export default function ProjectWorkspacePage() {
         <div className="my-4">
           {hyeQcQuery.data ? (
             <HyeAnalyticsCharts
-              ratioBoxes={hyeQcQuery.data.protein_ratio_boxes ?? []}
-              entityCounts={hyeQcQuery.data.entity_count_series ?? []}
+              filters={{ project: projectId, ...(isExperimentRoute ? { experiment: experimentId } : {}) }}
             />
           ) : (
             <p role={hyeQcQuery.isError ? "alert" : "status"} className="text-sm text-muted-foreground">

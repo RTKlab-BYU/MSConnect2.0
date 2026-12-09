@@ -18,3 +18,22 @@ Apply the Django migrations, deploy the updated web and DIA-NN worker code, and 
 ## Standalone analysis tools
 
 The standalone HYE CLI remains available for offline analysis. Its SQLite database is not the source of truth for MSConnect run history or graph refresh. The authenticated MSConnect pipeline endpoint processes ready worklist pairs into the main application database; `reset_db` is rejected so these stored records cannot be cleared through the endpoint.
+
+
+## Shared graph renderer
+
+`plot_renderer.py` is the same file in standalone `Projects/HYE` and this package.
+It accepts `PairPlotData` (unique entity counts, acquisition days, and protein
+log2(A/B) distributions) and produces the four PNGs. Change chart styling here,
+then synchronize this file to both projects. `run_plot.py` and
+`sqlite_plot_data.py` are also identical in both projects; they adapt standalone
+SQLite data. `core_graphs.py` adapts the general MSConnect QC tables.
+
+Project QC screens use authenticated PNGs from
+`GET /api/capabilities/hye/project-graphs/?project=<id>` with the existing
+experiment, worklist, instrument and date filters. Project permissions and filters
+come from the QC details query. The project QC workspace and the QC section inside
+projects both show those images, without a separate browser chart renderer.
+Images are cached by filtered data and renderer version. Every image request
+rechecks project access, including revoked shares. A graph refresh renders stored
+results; it does not rerun matrix analysis.
