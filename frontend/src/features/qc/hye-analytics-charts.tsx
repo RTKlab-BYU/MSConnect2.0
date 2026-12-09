@@ -1,178 +1,219 @@
+import { useId } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { QcDetails } from "@/lib/api/types";
 
 type RatioBox = NonNullable<QcDetails["protein_ratio_boxes"]>[number];
 type EntityCountPoint = NonNullable<QcDetails["entity_count_series"]>[number];
+type Pair = { key: string; label: string; originalLabel: string; dayLabel: string };
 
 const SPECIES = [
-  { key: "Homo sapiens", label: "Human", color: "#4169e1" },
-  { key: "Saccharomyces cerevisiae", label: "Yeast", color: "#32a852" },
-  { key: "Escherichia coli", label: "E. coli", color: "#dc3545" },
+  { key: "Homo sapiens", label: "Human", color: "#4f6bed" },
+  { key: "Saccharomyces cerevisiae", label: "Yeast", color: "#159d82" },
+  { key: "Escherichia coli", label: "E. coli", color: "#dd6475" },
 ];
+const ROLES = [
+  { key: "HYEA", label: "A", color: "#4f6bed" },
+  { key: "Shared", label: "Shared", color: "#159d82" },
+  { key: "HYEB", label: "B", color: "#dd6475" },
+] as const;
+const INK = "hsl(var(--foreground))";
+const MUTED = "hsl(var(--muted-foreground))";
+const BORDER = "hsl(var(--border))";
 
-export function HyeAnalyticsCharts({
-  ratioBoxes,
-  entityCounts,
-}: {
+export function HyeAnalyticsCharts({ ratioBoxes, entityCounts }: {
   ratioBoxes: RatioBox[];
   entityCounts: EntityCountPoint[];
 }) {
+  // Use one identity map so the same pair has the same label on all four charts.
+  const pairMap = new Map<string, { label: string; days: string[] }>();
+  for (const item of [...entityCounts, ...ratioBoxes]) {
+    const previous = pairMap.get(item.pair_key);
+    pairMap.set(item.pair_key, {
+      label: previous?.label ?? item.pair_label,
+      days: [...new Set([...(previous?.days ?? []), ...(item.acquisition_days ?? [])])].sort(),
+    });
+  }
+  const pairs = [...pairMap]
+    .sort(([, a], [, b]) => {
+      // ISO calendar days sort chronologically; keep undated pairs at the end.
+      const dayOrder = (a.days[0] ?? "9999-99-99").localeCompare(b.days[0] ?? "9999-99-99");
+      return dayOrder || a.days.join(" / ").localeCompare(b.days.join(" / "));
+    })
+    .map(([key, value], index) => ({
+      key, originalLabel: value.label, label: `QC Pair ${index + 1}`,
+      dayLabel: value.days.join(" / ") || "Date not set",
+    }));
   return (
-    <section className="grid gap-4">
-      <ProteinRatioBoxplot data={ratioBoxes} />
-      <ProteinRatioBoxplot data={ratioBoxes} groupBySpecies />
-      <div className="grid gap-4 xl:grid-cols-2">
-        <EntityCountScatter data={entityCounts} kind="protein" />
-        <EntityCountScatter data={entityCounts} kind="peptide" />
-      </div>
+    <section className="grid min-w-0 grid-cols-1 gap-6">
+      <ProteinRatioBoxplot data={ratioBoxes} pairs={pairs} />
+      <ProteinRatioBoxplot data={ratioBoxes} pairs={pairs} groupBySpecies />
+      <EntityCountScatter data={entityCounts} pairs={pairs} kind="protein" />
+      <EntityCountScatter data={entityCounts} pairs={pairs} kind="peptide" />
     </section>
   );
 }
 
-function ProteinRatioBoxplot({ data, groupBySpecies = false }: { data: RatioBox[]; groupBySpecies?: boolean }) {
-  const slotKey = (box: RatioBox) => groupBySpecies ? `${box.organism}:${box.pair_key}` : box.pair_key;
-  const displayBoxes = groupBySpecies
-    ? SPECIES.flatMap((species) => data.filter((box) => box.organism === species.key))
-    : data;
-  const labels = [...new Map(displayBoxes.map((box) => [slotKey(box), box.pair_label]))];
-  const width = Math.max(760, labels.length * (groupBySpecies ? 74 : 112) + 100);
-  const height = 400;
-  const left = 58;
-  const right = 28;
-  const top = groupBySpecies ? 42 : 24;
-  const bottom = 132;
-  const plotWidth = width - left - right;
-  const plotHeight = height - top - bottom;
-  const values = displayBoxes.flatMap((box) => [box.lower_whisker, box.upper_whisker]).filter(Number.isFinite);
-  let min = values.length ? Math.min(...values) : -1;
-  let max = values.length ? Math.max(...values) : 1;
-  if (min === max) {
-    min -= 1;
-    max += 1;
-  }
-  const padding = (max - min) * 0.08;
-  min -= padding;
-  max += padding;
-  const y = (value: number) => top + ((max - value) / (max - min)) * plotHeight;
-  const xStep = labels.length ? plotWidth / labels.length : plotWidth;
-  const boxWidth = Math.min(17, xStep / 5);
-  const speciesColor = (organism: string) => SPECIES.find((species) => species.key === organism)?.color ?? "#7c3aed";
-  const ticks = Array.from({ length: 5 }, (_, index) => max - ((max - min) * index) / 4);
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{groupBySpecies ? "Protein ratios by species" : "Protein ratios by HYE pair"}</CardTitle>
-        <CardDescription>Per-protein log2(HYEA/HYEB) distributions for proteins quantified in both runs.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {displayBoxes.length ? <>
-          <div className="mb-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
-            {SPECIES.map((species) => <span key={species.key} className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: species.color }} />{species.label}</span>)}
-          </div>
-          <div className="overflow-x-auto">
-            <svg role="img" aria-label="Grouped boxplots of protein log2 ratios by HYE pair and species" width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-              {ticks.map((tick) => <g key={tick}>
-                <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} stroke="hsl(var(--border))" strokeDasharray="3 4" />
-                <text x={left - 9} y={y(tick) + 4} textAnchor="end" fontSize="10" fill="hsl(var(--muted-foreground))">{tick.toFixed(2)}</text>
-              </g>)}
-              {min <= 0 && max >= 0 ? <line x1={left} x2={width - right} y1={y(0)} y2={y(0)} stroke="hsl(var(--foreground))" strokeOpacity="0.45" /> : null}
-              <line x1={left} x2={left} y1={top} y2={top + plotHeight} stroke="hsl(var(--border))" />
-              {groupBySpecies ? SPECIES.map((species) => {
-                const first = displayBoxes.findIndex((box) => box.organism === species.key);
-                if (first === -1) return null;
-                const count = displayBoxes.filter((box) => box.organism === species.key).length;
-                return <text key={species.key} x={left + (first + count / 2) * xStep} y={top - 14} textAnchor="middle" fontSize="11" fill="hsl(var(--foreground))">{species.label}</text>;
-              }) : null}
-              {displayBoxes.map((box) => {
-                const pairIndex = labels.findIndex(([key]) => key === slotKey(box));
-                const speciesIndex = Math.max(0, SPECIES.findIndex((species) => species.key === box.organism));
-                const offset = groupBySpecies ? 0 : (speciesIndex - 1) * boxWidth * 1.35;
-                const center = left + (pairIndex + 0.5) * xStep + offset;
-                const boxTop = y(box.q3);
-                const boxBottom = y(box.q1);
-                const fill = speciesColor(box.organism);
-                return <g key={`${box.pair_key}-${box.organism}`}>
-                  <title>{`${box.pair_label} · ${box.organism}: n=${box.n}, median=${box.median.toFixed(3)}`}</title>
-                  <line x1={center} x2={center} y1={y(box.upper_whisker)} y2={boxTop} stroke={fill} strokeWidth="1.5" />
-                  <line x1={center} x2={center} y1={boxBottom} y2={y(box.lower_whisker)} stroke={fill} strokeWidth="1.5" />
-                  <line x1={center - boxWidth / 3} x2={center + boxWidth / 3} y1={y(box.upper_whisker)} y2={y(box.upper_whisker)} stroke={fill} strokeWidth="1.5" />
-                  <line x1={center - boxWidth / 3} x2={center + boxWidth / 3} y1={y(box.lower_whisker)} y2={y(box.lower_whisker)} stroke={fill} strokeWidth="1.5" />
-                  <rect x={center - boxWidth / 2} y={boxTop} width={boxWidth} height={Math.max(1, boxBottom - boxTop)} fill={fill} fillOpacity="0.62" stroke={fill} />
-                  <line x1={center - boxWidth / 2} x2={center + boxWidth / 2} y1={y(box.median)} y2={y(box.median)} stroke="#111827" strokeWidth="2" />
-                </g>;
-              })}
-              {labels.map(([key, label], index) => {
-                const center = left + (index + 0.5) * xStep;
-                return <text key={key} x={center} y={top + plotHeight + 16} transform={`rotate(-42 ${center} ${top + plotHeight + 16})`} textAnchor="end" fontSize="10" fill="hsl(var(--muted-foreground))">{label}</text>;
-              })}
-              <text transform={`translate(16 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle" fontSize="11" fill="hsl(var(--muted-foreground))">log2(HYEA/HYEB)</text>
-            </svg>
-          </div>
-        </> : <EmptyChart>No paired protein quantifications are available for this filter.</EmptyChart>}
-      </CardContent>
-    </Card>
-  );
+function Legend({ items }: { items: ReadonlyArray<{ label: string; color: string }> }) {
+  return <div className="mb-5 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
+    {items.map((item) => <span key={item.label} className="inline-flex items-center gap-2">
+      <span className="h-2.5 w-4 rounded-full" style={{ backgroundColor: item.color }} />{item.label}
+    </span>)}
+  </div>;
 }
 
-function EntityCountScatter({ data, kind }: { data: EntityCountPoint[]; kind: "protein" | "peptide" }) {
-  const points = data.flatMap((pair, pairIndex) => [
-    { x: pairIndex * 3, pair, label: `HYEA · ${pair.pair_label}`, count: kind === "protein" ? pair.protein_hyea_count : pair.peptide_hyea_count, role: "HYEA" as const, color: "#4169e1", shape: "circle" as const },
-    { x: pairIndex * 3 + 1, pair, label: `Shared · ${pair.pair_label}`, count: kind === "protein" ? pair.protein_shared_count : pair.peptide_shared_count, role: "Shared" as const, color: "#555555", shape: "diamond" as const },
-    { x: pairIndex * 3 + 2, pair, label: `HYEB · ${pair.pair_label}`, count: kind === "protein" ? pair.protein_hyeb_count : pair.peptide_hyeb_count, role: "HYEB" as const, color: "#dc3545", shape: "triangle" as const },
-  ]);
-  const width = Math.max(700, points.length * 36 + 100);
-  const height = 365;
-  const left = 56;
-  const right = 20;
-  const top = 24;
-  const bottom = 126;
-  const plotWidth = width - left - right;
-  const plotHeight = height - top - bottom;
-  const maxValue = Math.max(1, ...points.map((point) => point.count));
-  const tickStep = Math.max(1, Math.ceil(maxValue / 4));
-  const yMax = tickStep * 4;
-  const y = (value: number) => top + ((yMax - value) / yMax) * plotHeight;
-  const x = (value: number) => left + ((value + 0.5) / Math.max(1, points.length)) * plotWidth;
-  const ticks = Array.from({ length: 5 }, (_, index) => index * tickStep);
-  const title = kind === "protein" ? "Protein counts by HYE pair" : "Peptide counts by HYE pair";
+function AcquisitionDays({ pairs, center, halfWidth, y }: {
+  pairs: Pair[]; center: (index: number) => number; halfWidth: number; y: number;
+}) {
+  const groups: { label: string; first: number; last: number }[] = [];
+  pairs.forEach((pair, index) => {
+    const previous = groups[groups.length - 1];
+    if (previous?.label === pair.dayLabel) previous.last = index;
+    else groups.push({ label: pair.dayLabel, first: index, last: index });
+  });
+  return <g aria-label="Acquisition day">
+    {groups.map((group) => <g key={group.first}>
+      <line x1={center(group.first) - halfWidth} x2={center(group.last) + halfWidth} y1={y} y2={y} stroke={BORDER} />
+      <text x={(center(group.first) + center(group.last)) / 2} y={y + 20} textAnchor="middle" fontSize="11" fill={MUTED}>
+        <title>{`Acquisition day: ${group.label}`}</title>
+        {group.label.split(" / ").map((day, index) => <tspan key={day} x={(center(group.first) + center(group.last)) / 2} dy={index ? 14 : 0}>{day}</tspan>)}
+      </text>
+    </g>)}
+  </g>;
+}
 
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>Detected in HYEA, shared by both runs, and detected in HYEB.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {points.length ? <>
-          <div className="mb-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
-            {[{ label: "HYEA", color: "#4169e1" }, { label: "Shared", color: "#555555" }, { label: "HYEB", color: "#dc3545" }].map((item) => <span key={item.label} className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color }} />{item.label}</span>)}
-          </div>
-          <div className="overflow-x-auto">
-            <svg role="img" aria-label={title} width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-              {ticks.map((tick) => <g key={tick}>
-                <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} stroke="hsl(var(--border))" strokeDasharray="3 4" />
-                <text x={left - 8} y={y(tick) + 4} textAnchor="end" fontSize="10" fill="hsl(var(--muted-foreground))">{tick}</text>
-              </g>)}
-              <line x1={left} x2={left} y1={top} y2={top + plotHeight} stroke="hsl(var(--border))" />
-              {points.map((point) => {
-                const cx = x(point.x);
-                const cy = y(point.count);
-                return <g key={`${point.pair.pair_key}-${point.role}`}>
-                  <title>{`${point.label}: ${point.count.toLocaleString()}`}</title>
-                  {point.shape === "circle" ? <circle cx={cx} cy={cy} r="5" fill={point.color} /> : point.shape === "diamond" ? <polygon points={`${cx},${cy - 6} ${cx + 6},${cy} ${cx},${cy + 6} ${cx - 6},${cy}`} fill={point.color} /> : <polygon points={`${cx},${cy - 6} ${cx + 6},${cy + 5} ${cx - 6},${cy + 5}`} fill={point.color} />}
-                  <text x={cx} y={top + plotHeight + 14} transform={`rotate(-48 ${cx} ${top + plotHeight + 14})`} textAnchor="end" fontSize="9" fill="hsl(var(--muted-foreground))">{point.label}</text>
+function ProteinRatioBoxplot({ data, pairs, groupBySpecies = false }: {
+  data: RatioBox[]; pairs: Pair[]; groupBySpecies?: boolean;
+}) {
+  const clipId = useId();
+  const presentSpecies = SPECIES.filter((species) => data.some((box) => box.organism === species.key));
+  const visiblePairs = pairs.filter((pair) => data.some((box) => box.pair_key === pair.key));
+  const groups = groupBySpecies ? presentSpecies.map((species) => species.label) : visiblePairs.map((pair) => pair.label);
+  const memberCount = groupBySpecies ? visiblePairs.length : presentSpecies.length;
+  const width = Math.max(960, groups.length * Math.max(180, memberCount * 84) + 110);
+  const height = groupBySpecies ? 550 : 490;
+  const left = 76, right = 24, top = 22, plotHeight = 330;
+  const plotWidth = width - left - right;
+  const step = plotWidth / Math.max(1, groups.length);
+  const memberStep = Math.min(84, step * 0.7 / Math.max(1, memberCount));
+  const boxWidth = Math.min(32, memberStep * 0.65);
+  const y = (value: number) => top + (5 - value) / 10 * plotHeight;
+  const ticks = Array.from({ length: 11 }, (_, index) => 5 - index);
+  const title = groupBySpecies ? "Protein ratios by species" : "Protein ratios by QC pair";
+  return <Card className="min-w-0 overflow-hidden">
+    <CardHeader>
+      <CardTitle>{title}</CardTitle>
+      <CardDescription>Protein log2(A / B) distributions · One box per pair and species</CardDescription>
+    </CardHeader>
+    <CardContent>
+      {data.length ? <>
+        <Legend items={presentSpecies} />
+        <div className="overflow-x-auto">
+          <svg role="img" aria-label={title} width="100%" height={height} style={{ minWidth: width, height: "auto", display: "block" }} viewBox={`0 0 ${width} ${height}`}>
+            <defs><clipPath id={clipId}><rect x={left} y={top} width={plotWidth} height={plotHeight} /></clipPath></defs>
+            {groups.map((label, index) => <rect key={label + index} x={left + index * step + step * 0.05} y={top} width={step * 0.9} height={plotHeight} rx="10" fill="hsl(var(--muted))" fillOpacity="0.5" />)}
+            {ticks.map((tick) => <g key={tick}>
+              <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} stroke={BORDER} strokeOpacity="0.65" />
+              <text x={left - 14} y={y(tick) + 4} textAnchor="end" fontSize="12" fill={MUTED}>{tick}</text>
+            </g>)}
+            <line x1={left} x2={width - right} y1={y(0)} y2={y(0)} stroke={MUTED} strokeOpacity="0.55" strokeDasharray="5 5" />
+            <g clipPath={`url(#${clipId})`}>
+              {data.map((box) => {
+                const pairIndex = visiblePairs.findIndex((pair) => pair.key === box.pair_key);
+                const speciesIndex = presentSpecies.findIndex((species) => species.key === box.organism);
+                if (pairIndex < 0 || speciesIndex < 0) return null;
+                const groupIndex = groupBySpecies ? speciesIndex : pairIndex;
+                const memberIndex = groupBySpecies ? pairIndex : speciesIndex;
+                const center = left + (groupIndex + 0.5) * step + (memberIndex - (memberCount - 1) / 2) * memberStep;
+                const color = presentSpecies[speciesIndex].color;
+                const details = `${visiblePairs[pairIndex].label} · ${box.pair_label} · ${box.organism}: n=${box.n}, median=${box.median.toFixed(3)}`;
+                return <g key={`${box.pair_key}-${box.organism}`} tabIndex={0} aria-label={details}>
+                  <title>{details}</title>
+                  <line x1={center} x2={center} y1={y(box.upper_whisker)} y2={y(box.lower_whisker)} stroke={MUTED} strokeWidth="1.3" />
+                  {[box.upper_whisker, box.lower_whisker].map((value, index) => <line key={index} x1={center - boxWidth / 3} x2={center + boxWidth / 3} y1={y(value)} y2={y(value)} stroke={MUTED} strokeWidth="1.3" />)}
+                  <rect x={center - boxWidth / 2} y={y(box.q3)} width={boxWidth} height={Math.max(1, y(box.q1) - y(box.q3))} fill={color} fillOpacity="0.8" stroke={color} strokeWidth="1.5" />
+                  <line x1={center - boxWidth / 2} x2={center + boxWidth / 2} y1={y(box.median)} y2={y(box.median)} stroke={INK} strokeWidth="2" />
                 </g>;
               })}
-              <text transform={`translate(15 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle" fontSize="11" fill="hsl(var(--muted-foreground))">{kind === "protein" ? "Proteins" : "Peptides"}</text>
-            </svg>
-          </div>
-        </> : <EmptyChart>No paired run counts are available for this filter.</EmptyChart>}
-      </CardContent>
-    </Card>
-  );
+            </g>
+            {groups.map((label, index) => <text key={label + index} x={left + (index + 0.5) * step} y={top + plotHeight + (groupBySpecies ? 150 : 40)} textAnchor="middle" fontSize="14" fontWeight="600" fill={INK}>{label}</text>)}
+            {groupBySpecies ? presentSpecies.flatMap((species, groupIndex) => visiblePairs.map((pair, pairIndex) => {
+              const center = left + (groupIndex + 0.5) * step + (pairIndex - (memberCount - 1) / 2) * memberStep;
+              return <text key={`${species.key}-${pair.key}`} x={center} y={top + plotHeight + 23} transform={`rotate(-35 ${center} ${top + plotHeight + 23})`} textAnchor="end" fontSize="12" fill={MUTED}><title>{pair.originalLabel}</title>{pair.label}</text>;
+            })) : null}
+            {groupBySpecies ? presentSpecies.map((species, groupIndex) => (
+              <AcquisitionDays key={species.key} pairs={visiblePairs}
+                center={(index) => left + (groupIndex + 0.5) * step + (index - (memberCount - 1) / 2) * memberStep}
+                halfWidth={memberStep * 0.42} y={top + plotHeight + 96} />
+            )) : <AcquisitionDays pairs={visiblePairs} center={(index) => left + (index + 0.5) * step}
+              halfWidth={step * 0.42} y={top + plotHeight + 65} />}
+            <text transform={`translate(20 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle" fontSize="13" fill={MUTED}>log2(HYEA/HYEB)</text>
+          </svg>
+        </div>
+      </> : <EmptyChart>No paired protein quantifications are available for this filter.</EmptyChart>}
+    </CardContent>
+  </Card>;
+}
+
+function EntityCountScatter({ data, pairs, kind }: {
+  data: EntityCountPoint[]; pairs: Pair[]; kind: "protein" | "peptide";
+}) {
+  const visiblePairs = pairs.filter((pair) => data.some((point) => point.pair_key === pair.key));
+  const width = Math.max(960, visiblePairs.length * 220 + 110);
+  const height = 535;
+  const left = 86, right = 24, top = 36, plotHeight = 310;
+  const plotWidth = width - left - right;
+  const step = plotWidth / Math.max(1, visiblePairs.length);
+  const offset = Math.min(32, step * 0.095);
+  const points = visiblePairs.flatMap((pair, pairIndex) => {
+    const point = data.find((item) => item.pair_key === pair.key)!;
+    const counts = kind === "protein"
+      ? [point.protein_hyea_count, point.protein_shared_count, point.protein_hyeb_count]
+      : [point.peptide_hyea_count, point.peptide_shared_count, point.peptide_hyeb_count];
+    return ROLES.map((role, roleIndex) => ({ ...role, pair, roleIndex, count: counts[roleIndex], x: left + (pairIndex + 0.5) * step + (roleIndex - 1) * offset }));
+  });
+  const maxValue = points.reduce((max, point) => Math.max(max, point.count), 1);
+  const roughStep = maxValue * 1.2 / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+  const tickStep = Math.max(1, Math.ceil(roughStep / magnitude) * magnitude);
+  const yMax = tickStep * 4;
+  const y = (value: number) => top + (1 - value / yMax) * plotHeight;
+  const title = kind === "protein" ? "Protein counts" : "Peptide counts";
+  return <Card className="min-w-0 overflow-hidden">
+    <CardHeader>
+      <CardTitle>{title}</CardTitle>
+      <CardDescription>Totals for each QC pair · Shared counts are detected in both A and B</CardDescription>
+    </CardHeader>
+    <CardContent>
+      {points.length ? <>
+        <Legend items={ROLES.map((role) => ({ ...role, label: role.key }))} />
+        <div className="overflow-x-auto">
+          <svg role="img" aria-label={`${title} grouped by QC pair`} width="100%" height={height} style={{ minWidth: width, height: "auto", display: "block" }} viewBox={`0 0 ${width} ${height}`}>
+            {visiblePairs.map((pair, index) => <rect key={pair.key} x={left + index * step + step * 0.07} y={top} width={step * 0.86} height={plotHeight} rx="10" fill="hsl(var(--muted))" fillOpacity="0.5" />)}
+            {Array.from({ length: 5 }, (_, index) => index * tickStep).map((tick) => <g key={tick}>
+              <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} stroke={BORDER} strokeOpacity="0.65" />
+              <text x={left - 14} y={y(tick) + 4} textAnchor="end" fontSize="12" fill={MUTED}>{tick.toLocaleString()}</text>
+            </g>)}
+            {points.map((point) => {
+              const cx = point.x, cy = y(point.count);
+              const details = `${point.pair.label} · ${point.pair.originalLabel} · ${point.key}: ${point.count.toLocaleString()}`;
+              return <g key={`${point.pair.key}-${point.key}`} tabIndex={0} aria-label={details}>
+                <title>{details}</title>
+                {point.key === "HYEA" ? <circle cx={cx} cy={cy} r="6" fill={point.color} stroke="hsl(var(--card))" strokeWidth="2" /> : point.key === "Shared" ? <path d={`M ${cx} ${cy - 8} l 8 8 l -8 8 l -8 -8 Z`} fill={point.color} stroke="hsl(var(--card))" strokeWidth="2" /> : <path d={`M ${cx} ${cy - 8} l 8 14 h -16 Z`} fill={point.color} stroke="hsl(var(--card))" strokeWidth="2" />}
+                <text x={cx + (point.roleIndex - 1) * 7} y={cy + (point.key === "Shared" ? 25 : -17)} textAnchor="middle" fontSize="12" fontWeight="600" fill={INK}>{point.count.toLocaleString()}</text>
+                <text x={cx} y={top + plotHeight + (point.key === "Shared" ? 48 : 26)} textAnchor="middle" fontSize="12" fill={MUTED}>{point.label}</text>
+              </g>;
+            })}
+            {visiblePairs.map((pair, index) => <text key={pair.key} x={left + (index + 0.5) * step} y={top + plotHeight + 92} textAnchor="middle" fontSize="14" fontWeight="600" fill={INK}><title>{pair.originalLabel}</title>{pair.label}</text>)}
+            <AcquisitionDays pairs={visiblePairs} center={(index) => left + (index + 0.5) * step}
+              halfWidth={step * 0.42} y={top + plotHeight + 117} />
+            <text transform={`translate(20 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle" fontSize="13" fill={MUTED}>{kind === "protein" ? "Protein total" : "Peptide total"}</text>
+          </svg>
+        </div>
+      </> : <EmptyChart>No paired run counts are available for this filter.</EmptyChart>}
+    </CardContent>
+  </Card>;
 }
 
 function EmptyChart({ children }: { children: string }) {
-  return <div className="flex h-48 items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground">{children}</div>;
+  return <div className="flex h-48 items-center justify-center rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">{children}</div>;
 }

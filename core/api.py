@@ -93,6 +93,7 @@ from .models import (
     Facility,
     FileMatchException,
     HyeMatrixResult,
+    HyeRunInfo,
     HyeTargetProfile,
     Instrument,
     InstrumentConfiguration,
@@ -1978,6 +1979,22 @@ def _hye_percentile(sorted_values: list[float], fraction: float) -> float:
     return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * (position - lower)
 
 
+def _hye_acquisition_days(*run_files) -> list[str]:
+    """Calendar days of the paired acquisitions, in the site's time zone."""
+    days = set()
+    for run, raw_file in run_files:
+        acquired = getattr(raw_file, "acquired_at", None)
+        if acquired is None:
+            acquired = getattr(run, "acquisition_started_at", None)
+        if acquired is None:
+            acquired = getattr(run, "acquisition_ended_at", None)
+        if acquired is not None:
+            if timezone.is_aware(acquired):
+                acquired = timezone.localtime(acquired)
+            days.add(acquired.date().isoformat())
+    return sorted(days)
+
+
 def _hye_boxplot_summary(values: list[float]) -> dict | None:
     """Summarize log2 protein ratios for the QC page's grouped boxplot."""
     ordered = sorted(value for value in values if math.isfinite(value))
@@ -3690,6 +3707,13 @@ class QcApiMixin:
             (row.a_job_id, row.b_job_id, row.a_finished_at, row.b_finished_at): row.result
             for row in HyeMatrixResult.objects.filter(a_job_id__in=matrix_job_ids, b_job_id__in=matrix_job_ids)
         }
+        run_matrix_results = {
+            (row.a_run_info.run_id, row.b_run_info.run_id): row.result
+            for row in HyeMatrixResult.objects.filter(
+                a_run_info__run_id__in=run_ids,
+                b_run_info__run_id__in=run_ids,
+            ).select_related("a_run_info", "b_run_info")
+        }
         quant_job_ids = [job.id for run_id, job in complete_jobs.items() if run_id not in matrix_jobs]
         quants = ProteinQuant.objects.filter(job_id__in=quant_job_ids).select_related("protein")
         quant_map = {}
@@ -3728,13 +3752,17 @@ class QcApiMixin:
                 valid_pair = is_complete_pair(members)
                 a_run_id = a_entry.run_id if a_entry else None
                 b_run_id = b_entry.run_id if b_entry else None
-                use_matrices = a_run_id in matrix_jobs or b_run_id in matrix_jobs
+                saved_run_result = run_matrix_results.get((a_run_id, b_run_id), {})
+                use_matrices = a_run_id in matrix_jobs or b_run_id in matrix_jobs or bool(saved_run_result)
                 jobs = matrix_jobs if use_matrices else complete_jobs
                 a_job = jobs.get(a_run_id) if valid_pair else None
                 b_job = jobs.get(b_run_id) if valid_pair else None
-                matrix_result = {}
+                matrix_result = saved_run_result
                 if use_matrices and a_job and b_job:
-                    matrix_result = matrix_results.get((a_job.id, b_job.id, a_job.finished_at, b_job.finished_at), {})
+                    matrix_result = matrix_results.get(
+                        (a_job.id, b_job.id, a_job.finished_at, b_job.finished_at),
+                        matrix_result,
+                    )
                 matrix_ratios = matrix_result.get("log2_ratios", {})
                 a_machine = _machine_identity_for_run(a_entry.run if a_entry else None)
                 b_machine = _machine_identity_for_run(b_entry.run if b_entry else None)
@@ -3834,7 +3862,13 @@ class QcApiMixin:
                 status_counts[pair_state] = status_counts.get(pair_state, 0) + 1
 
                 pair_key = f"{worklist.id}:{label}"
-                pair_graph_label = f"{worklist.name} · {label}"
+                pair_graph_label = label
+                a_raw_file = raw_files_by_run.get(a_entry.run_id) if a_entry else None
+                b_raw_file = raw_files_by_run.get(b_entry.run_id) if b_entry else None
+                acquisition_days = _hye_acquisition_days(
+                    (a_entry.run if a_entry else None, a_raw_file or (a_job.raw_file if a_job else None)),
+                    (b_entry.run if b_entry else None, b_raw_file or (b_job.raw_file if b_job else None)),
+                )
                 for organism in matrix_ratios if use_matrices else targets:
                     if use_matrices:
                         ratio_values = matrix_ratios[organism]
@@ -3852,6 +3886,7 @@ class QcApiMixin:
                             {
                                 "pair_key": pair_key,
                                 "pair_label": pair_graph_label,
+                                "acquisition_days": acquisition_days,
                                 "organism": organism,
                                 **box,
                             }
@@ -3875,10 +3910,8 @@ class QcApiMixin:
                 else:
                     counts = None
                 if counts is not None:
-                    entity_count_series.append({"pair_key": pair_key, "pair_label": pair_graph_label, **counts})
+                    entity_count_series.append({"pair_key": pair_key, "pair_label": pair_graph_label, "acquisition_days": acquisition_days, **counts})
 
-                a_raw_file = raw_files_by_run.get(a_entry.run_id) if a_entry else None
-                b_raw_file = raw_files_by_run.get(b_entry.run_id) if b_entry else None
                 pairs.append(
                     {
                         "project_id": project.id,
@@ -3900,8 +3933,8 @@ class QcApiMixin:
                         "b_run_id": b_entry.run_id if b_entry else None,
                         "a_run_name": a_entry.run.run_name if a_entry else "",
                         "b_run_name": b_entry.run.run_name if b_entry else "",
-                        "a_filename": a_job.raw_file.filename if a_job else (a_raw_file.filename if a_raw_file else ""),
-                        "b_filename": b_job.raw_file.filename if b_job else (b_raw_file.filename if b_raw_file else ""),
+                        "a_filename": a_job.raw_file.filename if a_job else (a_raw_file.filename if a_raw_file else (a_entry.expected_filename if a_entry else "")),
+                        "b_filename": b_job.raw_file.filename if b_job else (b_raw_file.filename if b_raw_file else (b_entry.expected_filename if b_entry else "")),
                         "score": score,
                         "worst_relative_error": worst_relative_error,
                         "health_score": health_score,

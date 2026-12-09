@@ -1194,6 +1194,7 @@ export type QcDetails = {
   protein_ratio_boxes?: Array<{
     pair_key: string;
     pair_label: string;
+    acquisition_days?: string[];
     organism: string;
     n: number;
     lower_whisker: number;
@@ -1205,6 +1206,7 @@ export type QcDetails = {
   entity_count_series?: Array<{
     pair_key: string;
     pair_label: string;
+    acquisition_days?: string[];
     protein_hyea_count: number;
     protein_shared_count: number;
     protein_hyeb_count: number;
