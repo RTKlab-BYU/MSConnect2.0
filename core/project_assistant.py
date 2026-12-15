@@ -234,8 +234,11 @@ def _provider_reply(provider, model, messages, context):
         body = {
             "model": model,
             "messages": [{"role": "system", "content": system_text}, *messages],
-            "temperature": 0.2,
         }
+        # GPT-6 chat models currently accept only the default temperature.
+        # Keep the lower sampling value for earlier model families.
+        if not model.startswith("gpt-6"):
+            body["temperature"] = 0.2
         request = Request(
             settings.MSCONNECT_ASSISTANT_OPENAI_BASE_URL,
             data=json.dumps(body).encode(),
