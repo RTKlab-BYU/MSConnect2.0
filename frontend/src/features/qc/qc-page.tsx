@@ -29,7 +29,11 @@ export default function QcPage() {
     queryKey: queryKeys.qcStandards({ active: "true" }),
     queryFn: () => fetchQcStandards({ active: "true" }),
   });
-  const standards = standardsQuery.data?.results ?? [];
+  const hyeOnly = location.pathname.includes("/qc/hye");
+  const allStandards = standardsQuery.data?.results ?? [];
+  const standards = hyeOnly
+    ? allStandards.filter((standard) => standard.code === "hye" || standard.analysis_type === "hye_ratio")
+    : allStandards;
   const standardParam = searchParams.get("standard") ?? "";
   const legacyCode = location.pathname.includes("/prtc") || searchParams.get("program") === "prtc"
     ? "prtc"

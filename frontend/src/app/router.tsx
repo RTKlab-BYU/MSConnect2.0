@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { createBrowserRouter, Navigate } from "react-router-dom";
+import { createBrowserRouter, Navigate, useParams } from "react-router-dom";
 
 import { AppShell } from "@/components/shell/app-shell";
 import { RoleGuard } from "@/components/shell/role-guard";
@@ -33,6 +33,11 @@ const ProcessingPage = lazy(() => import("@/features/processing/processing-page"
 const AcquisitionAgentPage = lazy(() => import("@/features/acquisition-agent/acquisition-agent-page"));
 const UploadsPage = lazy(() => import("@/features/uploads/uploads-page"));
 const SettingsPage = lazy(() => import("@/features/settings/settings-page"));
+
+function ProjectHyeQcRedirect() {
+  const { projectId } = useParams();
+  return <Navigate to={`/qc/hye?project=${encodeURIComponent(projectId ?? "")}`} replace />;
+}
 
 export const router = createBrowserRouter(
   [
@@ -292,6 +297,14 @@ export const router = createBrowserRouter(
               <SubmissionDetailPage />
             </Suspense>
           ) : <Navigate to="/projects" replace />,
+        },
+        {
+          path: "projects/:projectId/qc",
+          element: (
+            <RoleGuard allow={["admin", "pi", "researcher", "collaborator"]}>
+              <ProjectHyeQcRedirect />
+            </RoleGuard>
+          ),
         },
         {
           path: "projects/:projectId",
