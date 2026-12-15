@@ -335,21 +335,24 @@ export default function QcPage() {
                     </div>
                   </div>
                 </CardHeader>
-                <div className="mb-3 grid gap-2 sm:grid-cols-2">
-                  {pair.run_reports.map((run) => (
-                    <details key={`${run.mix}-${run.run_id}`} className="rounded-md border border-border/70 bg-background px-3 py-2">
-                      <summary className="cursor-pointer text-sm font-medium">Run {run.mix}: {run.run_name || run.filename || "Missing run"} <span className="text-xs font-normal text-muted-foreground">· {run.job_status || run.run_status}</span></summary>
-                      <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                        <div><dt className="text-muted-foreground">Raw file</dt><dd className="break-all font-mono">{run.filename || "Missing"}</dd></div>
-                        <div><dt className="text-muted-foreground">Machine</dt><dd>{run.machine_label}</dd></div>
-                        <div><dt className="text-muted-foreground">Run / processing</dt><dd>{run.run_status} / {run.job_status}</dd></div>
-                        <div><dt className="text-muted-foreground">Processed</dt><dd>{formatDate(run.completed_at)}</dd></div>
-                        <div><dt className="text-muted-foreground">Proteins</dt><dd>{run.protein_count ?? "—"}</dd></div>
-                        <div><dt className="text-muted-foreground">Peptides</dt><dd>{run.peptide_count ?? "—"}</dd></div>
-                      </dl>
-                    </details>
-                  ))}
-                </div>
+                <details className="mb-3 rounded-md border border-border/70 bg-background">
+                  <summary className="cursor-pointer px-3 py-2 text-sm font-semibold">Runs <span className="ml-1 text-xs font-normal text-muted-foreground">{pair.run_reports.length} · expand to inspect a run</span></summary>
+                  <div className="grid gap-2 border-t border-border/70 p-3 sm:grid-cols-2">
+                    {pair.run_reports.map((run) => (
+                      <details key={`${run.mix}-${run.run_id}`} className="rounded-md border border-border/70 bg-card px-3 py-2">
+                        <summary className="cursor-pointer text-sm font-medium">Run {run.mix}: {run.run_name || run.filename || "Missing run"} <span className="text-xs font-normal text-muted-foreground">· {run.job_status || run.run_status}</span></summary>
+                        <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                          <div><dt className="text-muted-foreground">Raw file</dt><dd className="break-all font-mono">{run.filename || "Missing"}</dd></div>
+                          <div><dt className="text-muted-foreground">Machine</dt><dd>{run.machine_label}</dd></div>
+                          <div><dt className="text-muted-foreground">Run / processing</dt><dd>{run.run_status} / {run.job_status}</dd></div>
+                          <div><dt className="text-muted-foreground">Processed</dt><dd>{formatDate(run.completed_at)}</dd></div>
+                          <div><dt className="text-muted-foreground">Proteins</dt><dd>{run.protein_count ?? "—"}</dd></div>
+                          <div><dt className="text-muted-foreground">Peptides</dt><dd>{run.peptide_count ?? "—"}</dd></div>
+                        </dl>
+                      </details>
+                    ))}
+                  </div>
+                </details>
                 <CardContent className="grid gap-3">
                   <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                     <div className="rounded-md bg-muted px-3 py-2 text-sm">
