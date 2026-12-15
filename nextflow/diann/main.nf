@@ -41,6 +41,7 @@ process DIANN_SEARCH {
 
     output:
     path 'report.parquet'
+    path 'report.*_matrix.tsv', optional: true
     path 'diann.log'
     path 'report.stats.tsv', optional: true
     path 'report.pg_matrix.tsv', optional: true

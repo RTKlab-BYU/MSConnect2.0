@@ -1224,6 +1224,12 @@ export type QcPairOrganism = {
 export type QcPair = {
   project_id: EntityId;
   project_code: string;
+  experiment_id: EntityId;
+  experiment_name: string;
+  qc_standard_snapshot: Record<string, unknown>;
+  hye_target_profile: { id: number | null; name: string; version: string; targets: Record<string, { a: number; b: number }> };
+  pass_relative_error: number;
+  warning_relative_error: number;
   worklist_id: EntityId;
   worklist_name: string;
   pair_label: string;
@@ -1289,6 +1295,27 @@ export type QcDetails = {
   };
   empty_message: string;
   pairs: QcPair[];
+  protein_ratio_boxes?: Array<{
+    pair_key: string;
+    pair_label: string;
+    organism: string;
+    n: number;
+    lower_whisker: number;
+    q1: number;
+    median: number;
+    q3: number;
+    upper_whisker: number;
+  }>;
+  entity_count_series?: Array<{
+    pair_key: string;
+    pair_label: string;
+    protein_hyea_count: number;
+    protein_shared_count: number;
+    protein_hyeb_count: number;
+    peptide_hyea_count: number;
+    peptide_shared_count: number;
+    peptide_hyeb_count: number;
+  }>;
   target_profiles?: Array<{
     id: number | null;
     name: string;

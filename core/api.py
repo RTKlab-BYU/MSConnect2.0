@@ -39,6 +39,8 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from capabilities.hye.live import matrix_artifacts
+from capabilities.hye.worklists import group_worklist_pairs, is_active_hye_entry, is_complete_pair
 from core.processing.diann import (
     build_diann_command_options,
     normalize_diann_settings,
@@ -100,6 +102,7 @@ from .models import (
     ExperimentStatus,
     Facility,
     FileMatchException,
+    HyeMatrixResult,
     HyeTargetProfile,
     Instrument,
     InstrumentConfiguration,
@@ -1041,7 +1044,10 @@ class QcDetailsSerializer(serializers.Serializer):
     thresholds = serializers.DictField()
     empty_message = serializers.CharField(allow_blank=True)
     pairs = serializers.ListField(child=serializers.DictField(), allow_empty=True)
+    protein_ratio_boxes = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
+    entity_count_series = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
+    instrument_runs = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_summaries = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     machine_series = serializers.ListField(child=serializers.DictField(), allow_empty=True, required=False)
     standard = serializers.DictField(required=False)
@@ -1347,12 +1353,14 @@ def validate_hye_worklist_pairs(worklist):
     entries = list(
         worklist.entries.filter(is_active=True)
         .filter(Q(file_role=RunFileRole.HYE) | Q(qc_program=QcProgram.HYE) | Q(qc_standard__analysis_type="hye_ratio"))
-        .select_related("run__sample")
+        .select_related("run__sample", "qc_standard")
         .order_by("position")
     )
     grouped = {}
     errors = []
     for entry in entries:
+        if not is_active_hye_entry(entry):
+            continue
         label = entry.hye_pair_label.strip()
         if not label:
             errors.append(f"{entry.expected_filename}: HYE entry needs a pair label.")
@@ -2215,6 +2223,37 @@ def _hye_health(score: float | None, pair_complete: bool, trend_deviation: float
     return health, status
 
 
+def _hye_percentile(sorted_values: list[float], fraction: float) -> float:
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    position = (len(sorted_values) - 1) * fraction
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return sorted_values[lower]
+    return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * (position - lower)
+
+
+def _hye_boxplot_summary(values: list[float]) -> dict | None:
+    """Summarize log2 protein ratios for the QC page's grouped boxplot."""
+    ordered = sorted(value for value in values if math.isfinite(value))
+    if not ordered:
+        return None
+    q1 = _hye_percentile(ordered, 0.25)
+    median_value = _hye_percentile(ordered, 0.5)
+    q3 = _hye_percentile(ordered, 0.75)
+    iqr = q3 - q1
+    inliers = [value for value in ordered if q1 - (1.5 * iqr) <= value <= q3 + (1.5 * iqr)]
+    return {
+        "n": len(ordered),
+        "lower_whisker": inliers[0],
+        "q1": q1,
+        "median": median_value,
+        "q3": q3,
+        "upper_whisker": inliers[-1],
+    }
+
+
 def _prtc_skyline_pipeline_for_raw_file(raw_file: RawFile) -> ProcessingPipeline | None:
     run = raw_file.run if raw_file.run_id else None
     standard = getattr(run, "qc_standard", None) if run else None
@@ -2501,6 +2540,15 @@ def _build_processing_job_agent_payload(job: ProcessingJob) -> dict:
             "diann_threads": local_diann_threads,
             "execution_backend": "local",
         }
+    if (
+        worklist_entry
+        and worklist_entry.hye_pair_label
+        and is_active_hye_entry(worklist_entry)
+        and job_metadata.get("job_kind") != "experiment_rollup"
+        and _required_engine_for_job(job) in {"diann", "dia-nn"}
+    ):
+        pipeline_parameters = {**pipeline_parameters, "matrices": True}
+        job_metadata["hye_matrix_output"] = True
     return {
         "id": job.id,
         "status": job.status,
@@ -4893,17 +4941,41 @@ class QcApiMixin:
             "run__configuration",
             "run__configuration__lc_instrument",
             "run__configuration__ms_instrument",
-        )
-        complete_jobs = {job.run_id: job for job in complete_jobs_queryset}
-        quant_job_ids = [job.id for job in complete_jobs.values()]
+        ).order_by(F("finished_at").desc(nulls_last=True), "-pk")
+        matrix_job_ids = set(matrix_artifacts().filter(job__run_id__in=run_ids).values_list("job_id", flat=True))
+        complete_jobs = {}
+        matrix_jobs = {}
+        for job in complete_jobs_queryset:
+            if is_spectra_conversion_job(job) or (job.metadata or {}).get("job_kind") == "experiment_rollup":
+                continue
+            if job.pk in matrix_job_ids or _required_engine_for_job(job) in {"diann", "dia-nn"}:
+                matrix_jobs.setdefault(job.run_id, job)
+            else:
+                complete_jobs.setdefault(job.run_id, job)
+        matrix_job_ids = [job.pk for job in matrix_jobs.values()]
+        matrix_results = {
+            (row.a_job_id, row.b_job_id, row.a_finished_at, row.b_finished_at): row
+            for row in HyeMatrixResult.objects.filter(a_job_id__in=matrix_job_ids, b_job_id__in=matrix_job_ids)
+        }
+        quant_job_ids = [job.id for run_id, job in complete_jobs.items() if run_id not in matrix_jobs]
         quants = ProteinQuant.objects.filter(job_id__in=quant_job_ids).select_related("protein")
         quant_map = {}
+        protein_entities_by_job = {}
         for quant in quants:
             organisms = quant_map.setdefault(quant.job_id, {})
             accessions = organisms.setdefault(quant.protein.organism, {})
             accessions[quant.protein.accession] = quant.value
+            if quant.value > 0:
+                protein_entities_by_job.setdefault(quant.job_id, set()).add(quant.protein_id)
+
+        peptide_entities_by_job = {}
+        for quant in PeptideQuant.objects.filter(job_id__in=quant_job_ids, value__gt=0).select_related("peptide"):
+            # Desktop/HYE counts stripped peptide sequences, so collapse modified/charge variants.
+            peptide_entities_by_job.setdefault(quant.job_id, set()).add(quant.peptide.sequence)
 
         pairs = []
+        protein_ratio_boxes = []
+        entity_count_series = []
         target_profiles = {}
         status_counts = {}
         complete_pair_count = 0
@@ -4918,32 +4990,31 @@ class QcApiMixin:
             profile_key = f"{target_profile.get('name', 'HYE Standard')}:{target_profile.get('version', '1.0')}"
             target_profiles[profile_key] = target_profile
             targets = target_profile.get("targets") or DEFAULT_HYE_TARGETS
-            labels = []
-            seen_labels = set()
-            for entry in worklist.entries.all():
-                if (
-                    self.is_standard_entry(entry)
-                    and entry.hye_pair_label
-                    and entry.hye_pair_label not in seen_labels
-                ):
-                    labels.append(entry.hye_pair_label)
-                    seen_labels.add(entry.hye_pair_label)
-
-            entries_by_label = {}
-            for entry in worklist.entries.all():
-                if not entry.hye_pair_label:
-                    continue
-                if not self.is_standard_entry(entry):
-                    continue
-                label_entries = entries_by_label.setdefault(entry.hye_pair_label, {})
-                label_entries[entry.run.sample.name] = entry
-
-            for label in labels:
-                pair_entries = entries_by_label.get(label, {})
-                a_entry = pair_entries.get("HYE-A")
-                b_entry = pair_entries.get("HYE-B")
-                a_job = complete_jobs.get(a_entry.run_id) if a_entry else None
-                b_job = complete_jobs.get(b_entry.run_id) if b_entry else None
+            worklist_entries = [entry for entry in worklist.entries.all() if self.is_standard_entry(entry)]
+            for (_, label), members in group_worklist_pairs(worklist_entries).items():
+                a_entries = members.get("HYE-A", [])
+                b_entries = members.get("HYE-B", [])
+                a_entry = a_entries[0] if len(a_entries) == 1 else None
+                b_entry = b_entries[0] if len(b_entries) == 1 else None
+                valid_pair = is_complete_pair(members)
+                a_run_id = a_entry.run_id if a_entry else None
+                b_run_id = b_entry.run_id if b_entry else None
+                use_matrices = a_run_id in matrix_jobs or b_run_id in matrix_jobs
+                jobs = matrix_jobs if use_matrices else complete_jobs
+                a_job = jobs.get(a_run_id) if valid_pair else None
+                b_job = jobs.get(b_run_id) if valid_pair else None
+                matrix_result = {}
+                saved_matrix_result = None
+                if use_matrices and a_job and b_job:
+                    saved_matrix_result = matrix_results.get((a_job.id, b_job.id, a_job.finished_at, b_job.finished_at))
+                    matrix_result = saved_matrix_result.result if saved_matrix_result else {}
+                    if saved_matrix_result and saved_matrix_result.target_profile_snapshot:
+                        target_profile = saved_matrix_result.target_profile_snapshot
+                        targets = target_profile.get("targets") or targets
+                saved_criteria = (saved_matrix_result.qc_standard_snapshot or {}).get("acceptance_criteria", {}) if saved_matrix_result else {}
+                pair_pass_tolerance = float(saved_criteria.get("pass_relative_error", self.pass_relative_error))
+                pair_warning_tolerance = float(saved_criteria.get("warning_relative_error", self.warning_relative_error))
+                matrix_ratios = matrix_result.get("log2_ratios", {})
                 a_machine = _machine_identity_for_run(a_entry.run if a_entry else None)
                 b_machine = _machine_identity_for_run(b_entry.run if b_entry else None)
                 if a_machine["machine_key"] == b_machine["machine_key"]:
@@ -4958,27 +5029,33 @@ class QcApiMixin:
                 )
 
                 organism_rows = []
-                pair_state = "pass"
-                pair_complete = bool(a_job and b_job)
+                pair_state = "incomplete" if not valid_pair or (use_matrices and not matrix_result) else "pass"
+                pair_complete = bool(matrix_result) if use_matrices else bool(a_job and b_job)
                 shared_total_n = 0
 
                 for organism, target in targets.items():
-                    a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
-                    b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
-                    shared_accessions = sorted(set(a_values).intersection(b_values))
-                    a_log2 = [
-                        math.log2(a_values[accession]) for accession in shared_accessions if a_values[accession] > 0
-                    ]
-                    b_log2 = [
-                        math.log2(b_values[accession]) for accession in shared_accessions if b_values[accession] > 0
-                    ]
-                    median_a = round(median(a_log2), 2) if a_log2 else None
-                    median_b = round(median(b_log2), 2) if b_log2 else None
-                    observed_ratio = (
-                        round(2 ** (median_b - median_a), 2)
-                        if median_a is not None and median_b is not None
-                        else None
-                    )
+                    if use_matrices:
+                        median_a = median_b = None
+                        observed_ratio = matrix_result.get("median_b_over_a", {}).get(organism)
+                        shared_n = len(matrix_ratios.get(organism, []))
+                    else:
+                        a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
+                        b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
+                        shared_accessions = sorted(set(a_values).intersection(b_values))
+                        a_log2 = [
+                            math.log2(a_values[accession]) for accession in shared_accessions if a_values[accession] > 0
+                        ]
+                        b_log2 = [
+                            math.log2(b_values[accession]) for accession in shared_accessions if b_values[accession] > 0
+                        ]
+                        median_a = round(median(a_log2), 2) if a_log2 else None
+                        median_b = round(median(b_log2), 2) if b_log2 else None
+                        observed_ratio = (
+                            round(2 ** (median_b - median_a), 2)
+                            if median_a is not None and median_b is not None
+                            else None
+                        )
+                        shared_n = len(shared_accessions)
                     ideal_ratio = round(target["b"] / target["a"], 2)
                     deviation = (
                         round(abs(observed_ratio - ideal_ratio) / ideal_ratio, 2)
@@ -4987,9 +5064,9 @@ class QcApiMixin:
                     )
                     row_status = "incomplete"
                     if deviation is not None:
-                        if deviation <= self.pass_relative_error:
+                        if deviation <= pair_pass_tolerance:
                             row_status = "pass"
-                        elif deviation <= self.warning_relative_error:
+                        elif deviation <= pair_warning_tolerance:
                             row_status = "warning"
                         else:
                             row_status = "failed"
@@ -5003,7 +5080,6 @@ class QcApiMixin:
                     if observed_ratio is None:
                         pair_complete = False
 
-                    shared_n = len(shared_accessions)
                     shared_total_n += shared_n
                     organism_rows.append(
                         {
@@ -5036,16 +5112,65 @@ class QcApiMixin:
                     out_of_spec_pair_count += 1
                 status_counts[pair_state] = status_counts.get(pair_state, 0) + 1
 
+                pair_key = f"{worklist.id}:{label}"
+                pair_graph_label = f"{worklist.name} · {label}"
+                for organism in matrix_ratios if use_matrices else targets:
+                    if use_matrices:
+                        ratio_values = matrix_ratios[organism]
+                    else:
+                        a_values = quant_map.get(getattr(a_job, "id", None), {}).get(organism, {})
+                        b_values = quant_map.get(getattr(b_job, "id", None), {}).get(organism, {})
+                        ratio_values = [
+                            math.log2(a_values[accession]) - math.log2(b_values[accession])
+                            for accession in set(a_values).intersection(b_values)
+                            if a_values[accession] > 0 and b_values[accession] > 0
+                        ]
+                    box = _hye_boxplot_summary(ratio_values)
+                    if box:
+                        protein_ratio_boxes.append(
+                            {
+                                "pair_key": pair_key,
+                                "pair_label": pair_graph_label,
+                                "organism": organism,
+                                **box,
+                            }
+                        )
+
+                if matrix_result:
+                    counts = matrix_result["counts"]
+                elif not use_matrices and a_job and b_job:
+                    a_proteins = protein_entities_by_job.get(getattr(a_job, "id", None), set())
+                    b_proteins = protein_entities_by_job.get(getattr(b_job, "id", None), set())
+                    a_peptides = peptide_entities_by_job.get(getattr(a_job, "id", None), set())
+                    b_peptides = peptide_entities_by_job.get(getattr(b_job, "id", None), set())
+                    counts = {
+                        "protein_hyea_count": len(a_proteins),
+                        "protein_shared_count": len(a_proteins.intersection(b_proteins)),
+                        "protein_hyeb_count": len(b_proteins),
+                        "peptide_hyea_count": len(a_peptides),
+                        "peptide_shared_count": len(a_peptides.intersection(b_peptides)),
+                        "peptide_hyeb_count": len(b_peptides),
+                    }
+                else:
+                    counts = None
+                if counts is not None:
+                    entity_count_series.append({"pair_key": pair_key, "pair_label": pair_graph_label, **counts})
+
                 a_raw_file = raw_files_by_run.get(a_entry.run_id) if a_entry else None
                 b_raw_file = raw_files_by_run.get(b_entry.run_id) if b_entry else None
                 pairs.append(
                     {
                         "project_id": project.id,
                         "project_code": project.code,
+                        "experiment_id": worklist.experiment_id,
+                        "experiment_name": worklist.experiment.name,
                         "worklist_id": worklist.id,
                         "worklist_name": worklist.name,
                         "pair_label": label,
                         "hye_target_profile": target_profile,
+                        "qc_standard_snapshot": saved_matrix_result.qc_standard_snapshot if saved_matrix_result else self.standard.snapshot(),
+                        "pass_relative_error": pair_pass_tolerance,
+                        "warning_relative_error": pair_warning_tolerance,
                         "machine_key": machine_key,
                         "machine_label": machine_label,
                         "a_machine_key": a_machine["machine_key"],
@@ -5095,6 +5220,9 @@ class QcApiMixin:
                         "machine_label": machine_label,
                         "project_id": project.id,
                         "project_code": project.code,
+                        "experiment_id": worklist.experiment_id,
+                        "experiment_name": worklist.experiment.name,
+                        "qc_standard_snapshot": saved_matrix_result.qc_standard_snapshot if saved_matrix_result else self.standard.snapshot(),
                         "worklist_id": worklist.id,
                         "worklist_name": worklist.name,
                         "pair_label": label,
@@ -5182,6 +5310,8 @@ class QcApiMixin:
                 },
                 "empty_message": "" if pairs else f"Tag {self.standard.name} A/B QC runs in a worklist to begin ratio monitoring.",
                 "pairs": pairs,
+                "protein_ratio_boxes": protein_ratio_boxes,
+                "entity_count_series": entity_count_series,
                 "target_profiles": list(target_profiles.values()),
                 "machine_summaries": machine_summaries,
                 "machine_series": machine_series,
@@ -5206,6 +5336,44 @@ class QcDetailsView(QcApiMixin, APIView):
         serializer = QcDetailsSerializer(data=self.build_response()["details"])
         serializer.is_valid(raise_exception=True)
         return Response(serializer.validated_data)
+
+
+class HyeRunHistoryView(APIView):
+    """Expose the Desktop/HYE analysis database to the instrument-health view."""
+
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request):
+        if not is_admin(request.user) and user_role(request.user) != UserRole.PI:
+            raise PermissionDenied("Only administrators and PIs can view HYE instrument health.")
+
+        start = request.query_params.get("start", "")
+        end = request.query_params.get("end", "")
+        time_from = request.query_params.get("time_from", "")
+        time_to = request.query_params.get("time_to", "")
+        for key, value, pattern in (
+            ("start", start, "%Y-%m-%d"), ("end", end, "%Y-%m-%d"),
+            ("time_from", time_from, "%H:%M"), ("time_to", time_to, "%H:%M"),
+        ):
+            if value:
+                try:
+                    datetime.strptime(value, pattern)
+                except ValueError:
+                    raise ValidationError({key: f"Use {pattern.replace('%', '')} format."}) from None
+        if start and end and start > end:
+            raise ValidationError({"date": "The start date must be before the end date."})
+        tag = request.query_params.get("tag", "").upper()
+        if tag and tag not in {"HYEA", "HYEB"}:
+            raise ValidationError({"tag": "Choose HYEA or HYEB."})
+
+        from capabilities.hye.services import get_run_history
+
+        payload = get_run_history(
+            start=start, end=end, time_from=time_from, time_to=time_to, tag=tag,
+            concentration=request.query_params.get("concentration", ""),
+            search=request.query_params.get("search", ""),
+        )
+        return Response(payload)
 
 
 class SystemHealthView(APIView):

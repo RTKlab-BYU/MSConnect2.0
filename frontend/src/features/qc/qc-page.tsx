@@ -4,6 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { MetricCard, PageHero } from "@/components/layout/page-section";
 import { MachineTrendChart } from "@/components/data/machine-trend-chart";
+import { HyeAnalyticsCharts } from "@/features/qc/hye-analytics-charts";
 import { Breadcrumbs } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -122,6 +123,20 @@ export default function QcPage() {
         return { project: item, pairs, completeCount, latestCompleted };
       });
   }, [details?.pairs, projectsQuery.data?.results]);
+  const hyeExperiments = useMemo(() => {
+    const pairsByExperiment = new Map<number, NonNullable<typeof details>["pairs"]>();
+    for (const pair of details?.pairs ?? []) {
+      pairsByExperiment.set(Number(pair.experiment_id), [...(pairsByExperiment.get(Number(pair.experiment_id)) ?? []), pair]);
+    }
+    return (experimentsQuery.data?.results ?? [])
+      .filter((item) => pairsByExperiment.has(Number(item.id)))
+      .map((item) => {
+        const pairs = pairsByExperiment.get(Number(item.id)) ?? [];
+        const completeCount = pairs.filter((pair) => Boolean(pair.completed_at)).length;
+        const latestCompleted = pairs.map((pair) => pair.completed_at).filter((value): value is string => Boolean(value)).sort().at(-1) ?? null;
+        return { experiment: item, pairs, completeCount, latestCompleted };
+      });
+  }, [details?.pairs, experimentsQuery.data?.results]);
 
   return (
     <div className="grid gap-4">
@@ -244,11 +259,28 @@ export default function QcPage() {
                 <Card><CardHeader><CardTitle>No HYE projects yet</CardTitle><CardDescription>{details?.empty_message || "Projects will appear after worklists with HYE samples are imported."}</CardDescription></CardHeader></Card>
               )}
             </section>
+          ) : experiment === "all" ? (
+            <section className="grid gap-3">
+              <div className="grid gap-1">
+                <h2 className="text-lg font-semibold">HYE experiments</h2>
+                <p className="text-sm text-muted-foreground">Open one experiment to review its HYE pairs, saved QC metadata, figures, and longitudinal trend.</p>
+              </div>
+              {hyeExperiments.length ? hyeExperiments.map(({ experiment: item, pairs, completeCount, latestCompleted }) => (
+                <Link key={item.id} to={`/qc?standard=${selectedStandard?.id}&project=${project}&experiment=${item.id}`} className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <Card className="transition-colors hover:border-primary/50">
+                    <CardHeader className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                      <div className="min-w-0"><CardTitle>{item.name}</CardTitle><CardDescription>Latest HYE result: {formatDate(latestCompleted)}</CardDescription></div>
+                      <div className="flex flex-wrap gap-2 text-sm"><StatusBadge status={completeCount === pairs.length ? "complete" : "warning"} /><span className="rounded-md bg-muted px-3 py-1.5">{pairs.length} pairs</span><span className="rounded-md bg-muted px-3 py-1.5">{completeCount} complete</span></div>
+                    </CardHeader>
+                  </Card>
+                </Link>
+              )) : <Card><CardHeader><CardTitle>No HYE experiments yet</CardTitle><CardDescription>{details?.empty_message || "Experiments appear after a worklist with a valid HYE pair is configured."}</CardDescription></CardHeader></Card>}
+            </section>
           ) : (
             <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Button asChild variant="secondary" size="sm"><Link to="/qc/hye">All HYE projects</Link></Button>
-            <span className="text-sm text-muted-foreground">HYE pair summaries and sequence files for the selected project.</span>
+            <span className="text-sm text-muted-foreground">HYE pair summaries and longitudinal QC for this experiment.</span>
           </div>
           {machineSummaries.length ? (
             <section className="grid gap-4">
@@ -265,6 +297,8 @@ export default function QcPage() {
             </section>
           ) : null}
 
+          {details?.protein_ratio_boxes || details?.entity_count_series ? <HyeAnalyticsCharts ratioBoxes={details.protein_ratio_boxes ?? []} entityCounts={details.entity_count_series ?? []} /> : null}
+
           {details?.pairs.length ? (
             details.pairs.map((pair) => (
               <Card key={`${pair.worklist_id}-${pair.pair_label}`}>
@@ -273,6 +307,11 @@ export default function QcPage() {
                     <div className="min-w-0">
                       <div className="break-words text-xs font-bold uppercase text-muted-foreground">{pair.worklist_name}</div>
                       <CardTitle className="mt-1 break-all">{pair.pair_label}</CardTitle>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {String(pair.qc_standard_snapshot.name ?? selectedStandard?.name ?? "HYE standard")} v{String(pair.qc_standard_snapshot.version ?? selectedStandard?.version ?? "—")}
+                        {pair.hye_target_profile?.name ? ` · targets ${pair.hye_target_profile.name} v${pair.hye_target_profile.version}` : ""}
+                        {` · pass ${Math.round(pair.pass_relative_error * 100)}% / warning ${Math.round(pair.warning_relative_error * 100)}%`}
+                      </p>
                       <dl className="mt-3 grid min-w-0 gap-1.5">
                         <div className="grid min-w-0 grid-cols-[1.25rem_minmax(0,1fr)] gap-2 rounded-md bg-muted px-2.5 py-2 text-sm">
                           <dt className="font-bold text-muted-foreground">A</dt>
