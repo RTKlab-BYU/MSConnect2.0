@@ -293,7 +293,13 @@ export default function QcPage() {
           {details?.protein_ratio_boxes || details?.entity_count_series ? <HyeAnalyticsCharts ratioBoxes={details.protein_ratio_boxes ?? []} entityCounts={details.entity_count_series ?? []} /> : null}
 
           {details?.pairs.length ? (
-            details.pairs.map((pair) => (
+            <details className="rounded-xl border border-border bg-card">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 font-semibold [&::-webkit-details-marker]:hidden">
+                <span>Pairs</span>
+                <span className="text-xs font-normal text-muted-foreground">{details.pairs.length} · expand to review pair results</span>
+              </summary>
+              <div className="grid gap-3 border-t border-border p-3">
+            {details.pairs.map((pair) => (
               <details key={`${pair.worklist_id}-${pair.pair_label}`} className="group rounded-xl border border-border bg-card">
                 <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
                   <div className="min-w-0"><div className="font-semibold">{pair.pair_label}</div><div className="mt-0.5 break-all text-xs text-muted-foreground">{pair.a_filename || pair.a_run_name || "Missing A"} ↔ {pair.b_filename || pair.b_run_name || "Missing B"}</div></div>
@@ -447,7 +453,9 @@ export default function QcPage() {
                 </CardContent>
                 </div>
               </details>
-            ))
+            ))}
+              </div>
+            </details>
           ) : (
             <Card>
               <CardHeader>
