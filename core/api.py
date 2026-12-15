@@ -5186,6 +5186,26 @@ class QcApiMixin:
                         "b_run_name": b_entry.run.run_name if b_entry else "",
                         "a_filename": a_job.raw_file.filename if a_job else (a_raw_file.filename if a_raw_file else ""),
                         "b_filename": b_job.raw_file.filename if b_job else (b_raw_file.filename if b_raw_file else ""),
+                        "run_reports": [
+                            {
+                                "mix": mix,
+                                "run_id": entry.run_id,
+                                "run_name": entry.run.run_name,
+                                "run_status": entry.run.status,
+                                "job_id": getattr(job, "id", None),
+                                "job_status": getattr(job, "status", "not processed"),
+                                "filename": job.raw_file.filename if job else (raw_file.filename if raw_file else ""),
+                                "machine_label": machine_info["machine_label"],
+                                "completed_at": job.finished_at.isoformat() if job and job.finished_at else None,
+                                "protein_count": (counts or {}).get(protein_count_key),
+                                "peptide_count": (counts or {}).get(peptide_count_key),
+                            }
+                            for mix, entry, job, raw_file, machine_info, protein_count_key, peptide_count_key in (
+                                ("A", a_entry, a_job, a_raw_file, a_machine, "protein_hyea_count", "peptide_hyea_count"),
+                                ("B", b_entry, b_job, b_raw_file, b_machine, "protein_hyeb_count", "peptide_hyeb_count"),
+                            )
+                            if entry
+                        ],
                         "score": score,
                         "worst_relative_error": worst_relative_error,
                         "health_score": health_score,

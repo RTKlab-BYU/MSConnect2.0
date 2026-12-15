@@ -1248,6 +1248,19 @@ export type QcPair = {
   b_run_name: string;
   a_filename: string;
   b_filename: string;
+  run_reports: Array<{
+    mix: "A" | "B";
+    run_id: EntityId;
+    run_name: string;
+    run_status: string;
+    job_id: EntityId | null;
+    job_status: string;
+    filename: string;
+    machine_label: string;
+    completed_at: string | null;
+    protein_count: number | null;
+    peptide_count: number | null;
+  }>;
   score: number | null;
   worst_relative_error: number | null;
   health_score: number | null;

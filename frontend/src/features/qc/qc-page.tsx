@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
@@ -89,6 +89,13 @@ export default function QcPage() {
     queryFn: () => fetchExperiments({ page_size: 200, project: project === "all" ? "" : project }),
     enabled: project !== "all",
   });
+  useEffect(() => {
+    const experiments = experimentsQuery.data?.results ?? [];
+    if (program !== "hye" || project === "all" || experiment !== "all" || experiments.length !== 1) return;
+    const next = new URLSearchParams(searchParams);
+    next.set("experiment", String(experiments[0].id));
+    setSearchParams(next, { replace: true });
+  }, [experiment, experimentsQuery.data?.results, program, project, searchParams, setSearchParams]);
   const overviewQuery = useQuery({
     queryKey: queryKeys.qcOverview(qcParams),
     queryFn: () => fetchQcOverview(qcParams),
@@ -105,8 +112,6 @@ export default function QcPage() {
   const prtcRuns = details?.runs ?? [];
   const machineSummaries = details?.machine_summaries ?? [];
   const machineSeries = details?.machine_series ?? [];
-  const passThreshold = typeof details?.thresholds.pass_relative_error === "number" ? Math.round(details.thresholds.pass_relative_error * 100) : 20;
-  const warningThreshold = typeof details?.thresholds.warning_relative_error === "number" ? Math.round(details.thresholds.warning_relative_error * 100) : 50;
   const healthValues = (details?.pairs ?? []).map((pair) => pair.health_score).filter((value): value is number => value !== null);
   const healthScore = healthValues.length ? Math.round(healthValues.reduce((sum, value) => sum + value, 0) / healthValues.length) : null;
   const hyeProjects = useMemo(() => {
@@ -128,9 +133,7 @@ export default function QcPage() {
     for (const pair of details?.pairs ?? []) {
       pairsByExperiment.set(Number(pair.experiment_id), [...(pairsByExperiment.get(Number(pair.experiment_id)) ?? []), pair]);
     }
-    return (experimentsQuery.data?.results ?? [])
-      .filter((item) => pairsByExperiment.has(Number(item.id)))
-      .map((item) => {
+    return (experimentsQuery.data?.results ?? []).map((item) => {
         const pairs = pairsByExperiment.get(Number(item.id)) ?? [];
         const completeCount = pairs.filter((pair) => Boolean(pair.completed_at)).length;
         const latestCompleted = pairs.map((pair) => pair.completed_at).filter((value): value is string => Boolean(value)).sort().at(-1) ?? null;
@@ -159,7 +162,7 @@ export default function QcPage() {
           {standards.map((standard) => <TabsTrigger key={standard.id} value={String(standard.id)}>{standard.name}</TabsTrigger>)}
         </TabsList>
 
-        {program !== "hye" || project !== "all" ? <Card>
+        {program !== "hye" ? <Card>
           <CardHeader>
             <CardTitle>QC filters</CardTitle>
             <CardDescription>Scope standard QC reporting by project or acquisition worklist.</CardDescription>
@@ -206,24 +209,13 @@ export default function QcPage() {
                   {machineSummaries.map((item) => <SelectItem key={item.machine_key} value={item.machine_key}>{item.machine_label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              {program === "hye" ? <Select value={metric} onValueChange={(value) => updateParam("metric", value)}>
-                <SelectTrigger><SelectValue placeholder="Series" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="score">Aggregate error</SelectItem>
-                  <SelectItem value="health_score">Health score</SelectItem>
-                  <SelectItem value="ratio_homo_sapiens">Human B/A ratio</SelectItem>
-                  <SelectItem value="ratio_saccharomyces_cerevisiae">Yeast B/A ratio</SelectItem>
-                  <SelectItem value="ratio_escherichia_coli">E. coli B/A ratio</SelectItem>
-                </SelectContent>
-              </Select> : null}
               <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">From<input className="h-10 rounded-md border border-transparent bg-muted px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" type="date" value={start} onChange={(event) => updateParam("start", event.target.value)} /></label>
               <label className="grid gap-1 text-xs font-bold uppercase text-muted-foreground">To<input className="h-10 rounded-md border border-transparent bg-muted px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" type="date" value={end} onChange={(event) => updateParam("end", event.target.value)} /></label>
-              {program === "hye" ? <div className="rounded-md bg-muted px-4 py-3 text-sm text-muted-foreground">Ratios within {passThreshold}% pass; warning extends to {warningThreshold}%.</div> : null}
             </div>
           </CardContent>
         </Card> : null}
 
-        {program === "prtc" || project !== "all" ? <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+        {program === "prtc" ? <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
           <MetricCard label="QC Injections" value={overview?.qc_injection_count ?? "-"} detail="control runs in scope" />
           <MetricCard label="Complete Pairs" value={overview?.complete_pair_count ?? "-"} detail="A/B pairs with quant output" />
           <MetricCard label="Out of Spec" value={overview?.out_of_spec_pair_count ?? "-"} detail="warning or failed pairs" />
@@ -268,20 +260,16 @@ export default function QcPage() {
               {hyeExperiments.length ? hyeExperiments.map(({ experiment: item, pairs, completeCount, latestCompleted }) => (
                 <Link key={item.id} to={`/qc?standard=${selectedStandard?.id}&project=${project}&experiment=${item.id}`} className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <Card className="transition-colors hover:border-primary/50">
-                    <CardHeader className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-                      <div className="min-w-0"><CardTitle>{item.name}</CardTitle><CardDescription>Latest HYE result: {formatDate(latestCompleted)}</CardDescription></div>
-                      <div className="flex flex-wrap gap-2 text-sm"><StatusBadge status={completeCount === pairs.length ? "complete" : "warning"} /><span className="rounded-md bg-muted px-3 py-1.5">{pairs.length} pairs</span><span className="rounded-md bg-muted px-3 py-1.5">{completeCount} complete</span></div>
-                    </CardHeader>
+                    <CardContent className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                      <div className="min-w-0"><div className="font-semibold">{item.name}</div><div className="text-xs text-muted-foreground">Latest: {formatDate(latestCompleted)}</div></div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs"><StatusBadge status={pairs.length > 0 && completeCount === pairs.length ? "complete" : "warning"} /><span className="rounded-md bg-muted px-2 py-1">{pairs.length} pairs</span><span className="rounded-md bg-muted px-2 py-1">{completeCount} complete</span></div>
+                    </CardContent>
                   </Card>
                 </Link>
               )) : <Card><CardHeader><CardTitle>No HYE experiments yet</CardTitle><CardDescription>{details?.empty_message || "Experiments appear after a worklist with a valid HYE pair is configured."}</CardDescription></CardHeader></Card>}
             </section>
           ) : (
             <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Button asChild variant="secondary" size="sm"><Link to="/qc/hye">All HYE projects</Link></Button>
-            <span className="text-sm text-muted-foreground">HYE pair summaries and longitudinal QC for this experiment.</span>
-          </div>
           {machineSummaries.length ? (
             <section className="grid gap-4">
               {machineSummaries.map((machine) => (
@@ -297,11 +285,21 @@ export default function QcPage() {
             </section>
           ) : null}
 
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button asChild variant="secondary" size="sm"><Link to="/qc/hye">All HYE projects</Link></Button>
+            <span className="text-xs text-muted-foreground">{overview?.complete_pair_count ?? 0} complete · {overview?.out_of_spec_pair_count ?? 0} out of range · {formatDate(overview?.latest_completed_at)}</span>
+          </div>
+
           {details?.protein_ratio_boxes || details?.entity_count_series ? <HyeAnalyticsCharts ratioBoxes={details.protein_ratio_boxes ?? []} entityCounts={details.entity_count_series ?? []} /> : null}
 
           {details?.pairs.length ? (
             details.pairs.map((pair) => (
-              <Card key={`${pair.worklist_id}-${pair.pair_label}`}>
+              <details key={`${pair.worklist_id}-${pair.pair_label}`} className="group rounded-xl border border-border bg-card">
+                <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+                  <div className="min-w-0"><div className="font-semibold">{pair.pair_label}</div><div className="mt-0.5 break-all text-xs text-muted-foreground">{pair.a_filename || pair.a_run_name || "Missing A"} ↔ {pair.b_filename || pair.b_run_name || "Missing B"}</div></div>
+                  <div className="flex items-center gap-2"><StatusBadge status={pair.status} /><span className="text-xs text-muted-foreground">{pair.organisms.filter((item) => item.status === "failed" || item.status === "warning").length} flagged</span><span className="text-muted-foreground group-open:rotate-180">⌄</span></div>
+                </summary>
+                <div className="border-t border-border p-4">
                 <CardHeader>
                   <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
                     <div className="min-w-0">
@@ -337,6 +335,21 @@ export default function QcPage() {
                     </div>
                   </div>
                 </CardHeader>
+                <div className="mb-3 grid gap-2 sm:grid-cols-2">
+                  {pair.run_reports.map((run) => (
+                    <details key={`${run.mix}-${run.run_id}`} className="rounded-md border border-border/70 bg-background px-3 py-2">
+                      <summary className="cursor-pointer text-sm font-medium">Run {run.mix}: {run.run_name || run.filename || "Missing run"} <span className="text-xs font-normal text-muted-foreground">· {run.job_status || run.run_status}</span></summary>
+                      <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                        <div><dt className="text-muted-foreground">Raw file</dt><dd className="break-all font-mono">{run.filename || "Missing"}</dd></div>
+                        <div><dt className="text-muted-foreground">Machine</dt><dd>{run.machine_label}</dd></div>
+                        <div><dt className="text-muted-foreground">Run / processing</dt><dd>{run.run_status} / {run.job_status}</dd></div>
+                        <div><dt className="text-muted-foreground">Processed</dt><dd>{formatDate(run.completed_at)}</dd></div>
+                        <div><dt className="text-muted-foreground">Proteins</dt><dd>{run.protein_count ?? "—"}</dd></div>
+                        <div><dt className="text-muted-foreground">Peptides</dt><dd>{run.peptide_count ?? "—"}</dd></div>
+                      </dl>
+                    </details>
+                  ))}
+                </div>
                 <CardContent className="grid gap-3">
                   <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                     <div className="rounded-md bg-muted px-3 py-2 text-sm">
@@ -429,7 +442,8 @@ export default function QcPage() {
                     </Card>
                   </div>
                 </CardContent>
-              </Card>
+                </div>
+              </details>
             ))
           ) : (
             <Card>
