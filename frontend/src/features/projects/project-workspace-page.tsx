@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { BarChart3, BrainCircuit, CheckCircle2, Copy, Download, FileUp, FolderKanban, MessageCircle, RefreshCw, Save, Settings2, UsersRound, X } from "lucide-react";
+import { BarChart3, CheckCircle2, Download, FileUp, MessageCircle, RefreshCw, Save, Settings2, UsersRound, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -13,7 +13,6 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ProjectAssistantPanel } from "@/features/projects/project-assistant-panel";
-import { FINDINGS_WORKFLOW_COMMANDS } from "@/features/projects/findings-workflow-commands";
 import {
   parseWorklistText,
   roleOptions,
@@ -49,9 +48,7 @@ import {
   downloadGeneratedWorklist,
   downloadGeneratedWorklistSource,
   downloadWorklist,
-  indexFindingsWorkspace,
   importProjectWorklist,
-  prepareFindingsWorkspace,
   queueProjectRuns,
   queueProjectReadyRuns,
   rerunLatestDiannBatch,
@@ -65,7 +62,7 @@ import {
 } from "@/lib/api/queries";
 import { queryClient } from "@/lib/api/query-client";
 import { formatBytes, formatDate } from "@/lib/format";
-import type { AcquisitionWorklist, AnalysisBatch, FileMatchException, FindingsWorkspace, ProjectResearcherRun, RawFile, WorklistImportRow } from "@/lib/api/types";
+import type { AcquisitionWorklist, AnalysisBatch, FileMatchException, ProjectResearcherRun, RawFile, WorklistImportRow } from "@/lib/api/types";
 import { isOperatorRole } from "@/lib/ui-surface";
 
 const runStatusOptions = ["planned", "acquired", "imported", "processed", "failed"] as const;
@@ -228,8 +225,6 @@ export default function ProjectWorkspacePage() {
   const [shareOpen, setShareOpen] = useState(false);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [selectedRunIds, setSelectedRunIds] = useState<number[]>([]);
-  const [workspaceMode, setWorkspaceMode] = useState<"personal" | "shared">("personal");
-  const [dataStrategy, setDataStrategy] = useState<"manifest" | "symlink">("manifest");
   const [rerunNotice, setRerunNotice] = useState("");
   const [worklistDownload, setWorklistDownload] = useState<{ id: number; kind: "ms" | "lc" | "source" } | null>(null);
   const [worklistDownloadError, setWorklistDownloadError] = useState("");
@@ -824,18 +819,6 @@ export default function ProjectWorkspacePage() {
       setEditDraft(null);
     },
   });
-  const prepareWorkspaceMutation = useMutation({
-    mutationFn: () => prepareFindingsWorkspace(projectId, { mode: workspaceMode, data_strategy: dataStrategy }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.findingsWorkspace(projectId) });
-    },
-  });
-  const indexWorkspaceMutation = useMutation({
-    mutationFn: (workspaceId: number) => indexFindingsWorkspace(workspaceId),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.findingsWorkspace(projectId) });
-    },
-  });
 
   const health = data?.system_health.status ?? "yellow";
   const healthLabel = health === "green" ? "System green" : health === "red" ? "System red" : "System yellow";
@@ -1033,7 +1016,11 @@ export default function ProjectWorkspacePage() {
         <LifecycleStage title="Publish" number="04" description="Prepare outputs for sharing">
           <LifecycleItem label="Figures" complete={false} detail="Review figures before sharing" />
           <LifecycleItem label="Findings summary" complete={Boolean(findingsQuery.data)} detail={findingsQuery.data ? "Findings workspace ready" : "Add and review project findings"} />
-          <LifecycleItem label="Publish to PRIDE" complete={false} detail="Publishing integration is planned" />
+          <div className="rounded-lg border p-3">
+            <div className="text-sm font-semibold">PRIDE submission</div>
+            <div className="mt-1 text-xs text-muted-foreground">MSConnect package preparation is still in progress. Use the official PRIDE tool to annotate, link, and transfer a completed package.</div>
+            <a className="mt-2 inline-flex text-sm font-semibold text-primary underline-offset-4 hover:underline" href="https://www.ebi.ac.uk/training/online/courses/pride-quick-tour/pride-tools/" target="_blank" rel="noreferrer">Open PRIDE submission tools</a>
+          </div>
         </LifecycleStage>
       </section>
       </> : null}
@@ -1183,25 +1170,22 @@ export default function ProjectWorkspacePage() {
         </Card>
       </section>
 
-      <section className="scroll-mt-36">
-      <FindingsWorkflowPanel
-        workspace={findingsQuery.data?.workspace ?? null}
-        defaultRoot={findingsQuery.data?.default_root_path ?? ""}
-        mode={workspaceMode}
-        dataStrategy={dataStrategy}
-        onModeChange={setWorkspaceMode}
-        onDataStrategyChange={setDataStrategy}
-        onPrepare={() => prepareWorkspaceMutation.mutate()}
-        preparePending={prepareWorkspaceMutation.isPending}
-        prepareError={prepareWorkspaceMutation.error instanceof Error ? prepareWorkspaceMutation.error.message : ""}
-        onIndex={(workspaceId) => indexWorkspaceMutation.mutate(workspaceId)}
-        indexPending={indexWorkspaceMutation.isPending}
-      />
-      </section>
+      <Card className="scroll-mt-36">
+        <CardHeader>
+          <CardTitle>AI Findings</CardTitle>
+          <CardDescription>{isExperimentRoute ? "The agent is scoped to this experiment and its linked project context." : "Choose an experiment to give the agent experiment-level context, or review project-wide context."} It checks readiness and recommends what to do next.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <p className="max-w-2xl text-sm text-muted-foreground">Experiment metadata, file links, and bounded previews of supported result files are supplied automatically. Raw mass-spectrometry files remain linked inputs.</p>
+          <a className="text-sm text-primary underline-offset-4 hover:underline" href="https://github.com/mriffle/findings-ai-collab-workflow" target="_blank" rel="noreferrer">findings-ai-collab-workflow</a>
+          <span className="text-xs text-muted-foreground">Apache-2.0</span>
+          <Button type="button" onClick={() => setAssistantOpen(true)}><MessageCircle className="h-4 w-4" />Open AI Findings</Button>
+        </CardContent>
+      </Card>
       </> : null}
 
       {assistantOpen ? <aside className="fixed inset-y-16 right-3 z-40 flex w-[min(420px,calc(100vw-1.5rem))] flex-col shadow-xl" aria-label="Project assistant chat">
-        <ProjectAssistantPanel projectId={projectId} compact onClose={() => setAssistantOpen(false)} />
+        <ProjectAssistantPanel projectId={projectId} experimentId={isExperimentRoute ? experimentId : undefined} compact onClose={() => setAssistantOpen(false)} />
       </aside> : null}
 
       {activeSection === "worklists" ? <>
@@ -1730,126 +1714,6 @@ function RunDetail({
           </Button>
         </div>
       </CardHeader>
-    </Card>
-  );
-}
-
-function FindingsWorkflowPanel({
-  workspace,
-  defaultRoot,
-  mode,
-  dataStrategy,
-  onModeChange,
-  onDataStrategyChange,
-  onPrepare,
-  preparePending,
-  prepareError,
-  onIndex,
-  indexPending,
-}: {
-  workspace: FindingsWorkspace | null;
-  defaultRoot: string;
-  mode: "personal" | "shared";
-  dataStrategy: "manifest" | "symlink";
-  onModeChange: (mode: "personal" | "shared") => void;
-  onDataStrategyChange: (strategy: "manifest" | "symlink") => void;
-  onPrepare: () => void;
-  preparePending: boolean;
-  prepareError: string;
-  onIndex: (workspaceId: number) => void;
-  indexPending: boolean;
-}) {
-  const commands = workspace?.claude_commands ?? [...FINDINGS_WORKFLOW_COMMANDS];
-
-  function copyCommands() {
-    void navigator.clipboard?.writeText(commands.join("\n"));
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <CardTitle>Findings Workflow · Claude Code</CardTitle>
-            <CardDescription>Prepare an analysis workspace for experimental design, QC, validated findings, figures, and reports. These slash commands run in Claude Code; the OpenAI project assistant cannot execute them.</CardDescription>
-          </div>
-          {workspace ? <StatusBadge status={workspace.status} /> : null}
-        </div>
-      </CardHeader>
-      <CardContent className="grid gap-4 xl:grid-cols-[1fr_420px]">
-        <div className="grid gap-3">
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="grid gap-1 text-sm font-bold">
-              Workspace mode
-              <Select value={mode} onValueChange={(value) => onModeChange(value as "personal" | "shared")}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="personal">Personal</SelectItem>
-                  <SelectItem value="shared">Shared</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-            <label className="grid gap-1 text-sm font-bold">
-              Data access
-              <Select value={dataStrategy} onValueChange={(value) => onDataStrategyChange(value as "manifest" | "symlink")}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="manifest">Path manifest</SelectItem>
-                  <SelectItem value="symlink">Read-only symlinks</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-          </div>
-
-          <div className="rounded-md bg-muted p-3">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <FolderKanban className="h-4 w-4" />
-              Workspace
-            </div>
-            <div className="mt-2 break-all font-mono text-xs text-muted-foreground">
-              {workspace?.workspace_path ?? defaultRoot ?? "Prepare the workspace to create project files."}
-            </div>
-            {workspace ? (
-              <div className="mt-2 grid gap-1 text-xs text-muted-foreground">
-                <span>Walkthrough: {workspace.walkthrough_path}</span>
-                <span>Findings: {workspace.findings_count} · Reports: {workspace.reports_count}</span>
-                {workspace.latest_report_path ? <span>Latest report: {workspace.latest_report_path}</span> : null}
-              </div>
-            ) : null}
-          </div>
-
-          {prepareError ? <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{prepareError}</div> : null}
-
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={onPrepare} disabled={preparePending}>
-              <BrainCircuit className="h-4 w-4" />
-              {preparePending ? "Preparing..." : workspace ? "Refresh workspace export" : "Prepare workspace"}
-            </Button>
-            {workspace ? (
-              <Button variant="secondary" onClick={() => onIndex(workspace.id)} disabled={indexPending}>
-                <RefreshCw className="h-4 w-4" />
-                {indexPending ? "Indexing..." : "Index outputs"}
-              </Button>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="rounded-md bg-secondary p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="text-sm font-black">Commands to run in Claude Code</div>
-            <Button size="sm" variant="secondary" onClick={copyCommands}>
-              <Copy className="h-3.5 w-3.5" />
-              Copy
-            </Button>
-          </div>
-          <ol className="mt-3 grid gap-2 text-sm text-muted-foreground">
-            <li><span className="font-bold text-foreground">1.</span> Run the first two commands once to install the plugin, then restart Claude Code.</li>
-            <li><span className="font-bold text-foreground">2.</span> Open Claude Code in the workspace path shown here.</li>
-            <li><span className="font-bold text-foreground">3.</span> Run workflow commands one at a time and follow each stage’s prompts and checks. Use <code>/findings-workflow:status</code> to reorient.</li>
-          </ol>
-          <pre className="mt-3 max-h-52 overflow-auto rounded-lg bg-background p-3 text-xs"><code>{commands.join("\n")}</code></pre>
-        </div>
-      </CardContent>
     </Card>
   );
 }

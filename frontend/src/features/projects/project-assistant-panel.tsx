@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Bot, Copy, Plus, Send, X } from "lucide-react";
+import { Bot, Plus, Send, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -12,22 +12,21 @@ import {
   sendProjectAssistantMessage,
 } from "@/lib/api/queries";
 import { queryClient } from "@/lib/api/query-client";
-import { FINDINGS_WORKFLOW_COMMANDS } from "@/features/projects/findings-workflow-commands";
 
-export function ProjectAssistantPanel({ projectId, compact = false, onClose }: { projectId: number; compact?: boolean; onClose?: () => void }) {
+export function ProjectAssistantPanel({ projectId, experimentId, compact = false, onClose }: { projectId: number; experimentId?: number; compact?: boolean; onClose?: () => void }) {
   const [threadId, setThreadId] = useState<number | null>(null);
   const [modelIndex, setModelIndex] = useState(0);
   const [draft, setDraft] = useState("");
   useEffect(() => {
     setThreadId(null);
     setDraft("");
-  }, [projectId]);
+  }, [projectId, experimentId]);
   const indexQuery = useQuery({
-    queryKey: ["project-assistant", projectId],
-    queryFn: () => fetchProjectAssistant(projectId),
+    queryKey: ["project-assistant", projectId, "index", experimentId],
+    queryFn: () => fetchProjectAssistant(projectId, experimentId),
   });
   const threadQuery = useQuery({
-    queryKey: ["project-assistant", projectId, threadId],
+    queryKey: ["project-assistant", projectId, "thread", threadId],
     queryFn: () => fetchProjectAssistantThread(projectId, threadId!),
     enabled: threadId !== null,
   });
@@ -36,11 +35,11 @@ export function ProjectAssistantPanel({ projectId, compact = false, onClose }: {
   const createMutation = useMutation({
     mutationFn: () => {
       if (!selectedModel) throw new Error("No assistant model is configured.");
-      return createProjectAssistantThread(projectId, selectedModel.provider, selectedModel.model);
+      return createProjectAssistantThread(projectId, selectedModel.provider, selectedModel.model, experimentId);
     },
     onSuccess: async (thread) => {
       setThreadId(thread.id);
-      await queryClient.invalidateQueries({ queryKey: ["project-assistant", projectId] });
+      await queryClient.invalidateQueries({ queryKey: ["project-assistant", projectId, "index", experimentId] });
     },
   });
   const sendMutation = useMutation({
@@ -51,8 +50,8 @@ export function ProjectAssistantPanel({ projectId, compact = false, onClose }: {
     onSuccess: async () => {
       setDraft("");
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-assistant", projectId, threadId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-assistant", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-assistant", projectId, "thread", threadId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-assistant", projectId, "index", experimentId] }),
       ]);
     },
   });
@@ -65,14 +64,23 @@ export function ProjectAssistantPanel({ projectId, compact = false, onClose }: {
           <div className="flex min-w-0 items-start gap-3">
             <div className="rounded-xl bg-primary/10 p-2 text-primary"><Bot className="h-5 w-5" /></div>
             <div className="min-w-0">
-              <CardTitle>Project assistant</CardTitle>
-              <CardDescription className={compact ? "line-clamp-2" : undefined}>Private to your account. It can explain the project snapshot, but cannot change records, edit files, run statistics, or execute Findings Workflow commands.</CardDescription>
+              <CardTitle>{experimentId ? "Experiment findings agent" : "Project assistant"}</CardTitle>
+              <CardDescription className={compact ? "line-clamp-2" : undefined}>Private to your account. Readiness and previews use linked MSConnect data. Analysis, reports, and figures require your review.</CardDescription>
             </div>
           </div>
           {compact && onClose ? <Button type="button" variant="ghost" size="icon" aria-label="Close assistant chat" title="Close assistant chat" onClick={onClose}><X className="h-4 w-4" /></Button> : null}
         </div>
       </CardHeader>
-      <CardContent className={`grid min-h-0 flex-1 gap-4 ${compact ? "grid-rows-[auto_minmax(0,1fr)] overflow-hidden" : "lg:grid-cols-[220px_minmax(0,1fr)]"}`}>
+      <CardContent className={`grid min-h-0 flex-1 gap-4 ${compact ? (experimentId ? "grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden" : "grid-rows-[auto_minmax(0,1fr)] overflow-hidden") : "lg:grid-cols-[220px_minmax(0,1fr)]"}`}>
+        {experimentId && indexQuery.data?.readiness ? <section className="col-span-full rounded-lg border bg-muted/30 p-3" aria-label="Experiment readiness">
+          <div className="text-sm font-semibold">What’s next · {indexQuery.data.readiness.experiment_name}</div>
+          <p className="mt-1 text-sm text-muted-foreground">{indexQuery.data.readiness.what_next}</p>
+          <ul className="mt-2 grid gap-1 sm:grid-cols-2">
+            {indexQuery.data.readiness.checks.map((check) => <li key={check.id} className="text-xs text-muted-foreground">
+              <span className="font-semibold text-foreground">{check.status.replace("_", " ")}</span> · {check.detail}
+            </li>)}
+          </ul>
+        </section> : null}
         <aside className={`grid min-w-0 content-start gap-3 ${compact ? "max-h-36 overflow-y-auto" : ""}`}>
           {models.length ? (
             <>
@@ -108,17 +116,9 @@ export function ProjectAssistantPanel({ projectId, compact = false, onClose }: {
                 {message.content}
               </div>
             ))}
-            {!threadId ? <div className="grid h-full place-items-center text-center text-sm text-muted-foreground">Start a conversation to ask about this project’s worklist, runs, QC, processing, or results.</div> : null}
+            {!threadId ? <div className="grid h-full place-items-center text-center text-sm text-muted-foreground">Start a conversation to review readiness and decide the next step for this {experimentId ? "experiment" : "project"}.</div> : null}
             {threadQuery.isFetching ? <div className="text-xs text-muted-foreground">Updating conversation…</div> : null}
           </div>
-          {!compact ? <details className="rounded-lg border bg-card px-3 py-2">
-            <summary className="cursor-pointer text-sm font-semibold">Findings Workflow commands · run in Claude Code</summary>
-            <div className="mt-2 grid gap-2">
-              <p className="text-xs text-muted-foreground">Open Claude Code in the prepared Findings workspace and run commands one at a time. This OpenAI chat can explain the workflow, but it cannot execute the plugin.</p>
-              <pre className="max-h-48 overflow-auto rounded-md bg-muted p-3 text-xs"><code>{FINDINGS_WORKFLOW_COMMANDS.join("\n")}</code></pre>
-              <div><Button type="button" size="sm" variant="secondary" onClick={() => void navigator.clipboard?.writeText(FINDINGS_WORKFLOW_COMMANDS.join("\n"))}><Copy className="h-3.5 w-3.5" />Copy commands</Button></div>
-            </div>
-          </details> : null}
           <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); if (draft.trim()) sendMutation.mutate(); }}>
             <Textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask a question about this project…" maxLength={12000} disabled={!threadId || sendMutation.isPending} className="min-h-24 resize-y" />
             <div className="flex items-center justify-between gap-3">

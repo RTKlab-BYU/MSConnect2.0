@@ -264,12 +264,12 @@ export function finishProjectFolderAcquisition(projectId: number, routeId: numbe
   return postResource<AcquisitionRoute>(`/projects/${projectId}/finish-folder-acquisition/`, { route: routeId });
 }
 
-export function fetchProjectAssistant(id: number): Promise<ProjectAssistantIndex> {
-  return getResource<ProjectAssistantIndex>(`/projects/${id}/assistant/`);
+export function fetchProjectAssistant(id: number, experimentId?: number): Promise<ProjectAssistantIndex> {
+  return getResource<ProjectAssistantIndex>(`/projects/${id}/assistant/${experimentId ? `?experiment=${experimentId}` : ""}`);
 }
 
-export function createProjectAssistantThread(id: number, provider: string, model: string): Promise<ProjectAssistantThread> {
-  return postResource<ProjectAssistantThread>(`/projects/${id}/assistant/`, { provider, model });
+export function createProjectAssistantThread(id: number, provider: string, model: string, experimentId?: number): Promise<ProjectAssistantThread> {
+  return postResource<ProjectAssistantThread>(`/projects/${id}/assistant/`, { provider, model, ...(experimentId ? { experiment: experimentId } : {}) });
 }
 
 export function fetchProjectAssistantThread(projectId: number, threadId: number): Promise<ProjectAssistantThread> {

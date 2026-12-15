@@ -1033,9 +1033,12 @@ class QcStandard(TimestampedModel):
 
 
 class ProjectAssistantThread(TimestampedModel):
-    """A private, persistent assistant conversation scoped to one project."""
+    """A private, persistent assistant conversation scoped to a project or experiment."""
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="assistant_threads")
+    experiment = models.ForeignKey(
+        Experiment, on_delete=models.CASCADE, related_name="assistant_threads", blank=True, null=True
+    )
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="project_assistant_threads")
     title = models.CharField(max_length=255, blank=True)
     provider = models.CharField(max_length=32)

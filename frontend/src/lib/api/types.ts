@@ -1335,6 +1335,7 @@ export type ProjectAssistantMessage = {
 export type ProjectAssistantThread = {
   id: number;
   project: number;
+  experiment: number | null;
   title: string;
   provider: "openai" | "anthropic";
   model: string;
@@ -1345,6 +1346,13 @@ export type ProjectAssistantThread = {
 export type ProjectAssistantIndex = {
   models: ProjectAssistantModel[];
   threads: ProjectAssistantThread[];
+  readiness: {
+    experiment_id: number;
+    experiment_name: string;
+    checks: Array<{ id: string; status: "pass" | "blocked" | "in_progress"; detail: string }>;
+    what_next: string;
+    counts: Record<string, number>;
+  } | null;
 };
 
 export type QcPrtcRun = {
