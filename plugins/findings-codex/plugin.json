@@ -1,0 +1,33 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "findings-workflow",
+  "version": "0.9.2",
+  "description": "A collaborative, provenance-tracked workflow for AI-assisted scientific data analysis. A scientist and Codex turn exploratory analysis into a curated, independently validated findings graph.",
+  "author": {
+    "name": "Michael Riffle",
+    "email": "mriffle@uw.edu",
+    "url": "https://github.com/mriffle"
+  },
+  "homepage": "https://github.com/mriffle/findings-ai-collab-workflow",
+  "repository": "https://github.com/mriffle/findings-ai-collab-workflow",
+  "license": "Apache-2.0",
+  "keywords": ["science", "research", "analysis", "proteomics"],
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/findings-init/SKILL.md",
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "Findings Workflow",
+        "shortDescription": "Provenance-tracked scientific analysis",
+        "longDescription": "Guide a study through scientific framing, metadata and data understanding, verified loaders, exploratory analysis, independent validation, and reporting. Package skills, conventions, templates, and tested analysis code.",
+        "developerName": "Michael Riffle",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://github.com/mriffle/findings-ai-collab-workflow",
+        "defaultPrompt": [
+          "Initialize a Findings Workflow project in this folder.",
+          "Check the current Findings Workflow stage and recommend the next step."
+        ]
+      }
+    }
+  }
+}

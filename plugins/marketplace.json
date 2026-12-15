@@ -1,0 +1,20 @@
+{
+  "name": "findings-local",
+  "interface": {
+    "displayName": "Findings Workflow Local"
+  },
+  "plugins": [
+    {
+      "name": "findings-workflow",
+      "source": {
+        "source": "local",
+        "path": "./findings-codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Research"
+    }
+  ]
+}

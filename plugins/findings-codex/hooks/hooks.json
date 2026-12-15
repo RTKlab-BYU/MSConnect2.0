@@ -1,0 +1,18 @@
+{
+  "description": "Findings Workflow Codex guard for immutable raw data.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/hooks/guard_readonly_data.py\"",
+            "commandWindows": "py -3 \"${PLUGIN_ROOT}/hooks/guard_readonly_data.py\"",
+            "statusMessage": "Checking immutable raw data"
+          }
+        ]
+      }
+    ]
+  }
+}

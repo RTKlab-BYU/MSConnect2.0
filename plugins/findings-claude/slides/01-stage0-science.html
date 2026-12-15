@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stage 0 — State the science · Findings Workflow</title>
+  <link rel="stylesheet" href="assets/slides.css">
+</head>
+<body class="slide stage-0">
+  <main class="deck">
+    <div class="watermark" aria-hidden="true">0</div>
+
+    <nav class="rail" aria-label="Workflow steps">
+      <a class="pill" href="00-install-init.html">Install</a>
+      <a class="pill is-current" href="01-stage0-science.html">0 · Science</a>
+      <a class="pill" href="02-stage1-metadata.html">1 · Metadata</a>
+      <a class="pill" href="03-stage2-data.html">2 · Data</a>
+      <a class="pill" href="04-stage3-loaders-qc.html">3 · Loaders + QC</a>
+      <a class="pill" href="05-stage4-explore.html">4 · Explore</a>
+      <a class="pill" href="06-stage5-validate.html">5 · Validate</a>
+      <a class="pill" href="07-stage6-report.html">6 · Report</a>
+    </nav>
+
+    <header class="slide-head">
+      <div class="kicker">STAGE 0</div>
+      <h1 class="title">State the science</h1>
+      <p class="lede">Capture the study's framing before any data is touched — the framing that shapes everything downstream.</p>
+    </header>
+
+    <section class="body">
+      <div class="col-main">
+        <h2 class="col-title">What happens</h2>
+        <ol class="steps">
+          <li><strong>Interview the scientist</strong> (one focused exchange): the <strong>domain</strong>, <strong>what is being examined and why</strong>, the <strong>experimental design</strong>, and the <strong>scientific goals</strong>.</li>
+          <li>Write <code>state/PROJECT.md</code> — a living document capturing all of the above in clear prose.</li>
+          <li><strong>Guard against motivated reasoning</strong>: record goals faithfully, but don't let stated hopes bias what you later report.</li>
+        </ol>
+        <div class="callout">
+          <span class="callout-label">No data yet</span>
+          Understanding precedes analysis. The skepticism gates and independent validation exist partly to counter the bias that stating goals invites.
+        </div>
+      </div>
+
+      <aside class="col-side">
+        <figure class="figpanel">
+          <div class="fig-head">Example output</div>
+          <div class="fig">
+            <svg viewBox="0 0 330 196" role="img" aria-label="Project brief document and study goals">
+              <path d="M60,26 H150 L168,44 V176 H60 Z" fill="#fff" stroke="#cbd5e1" stroke-width="1.5"/>
+              <path d="M150,26 V44 H168 Z" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1.5"/>
+              <rect x="74" y="52" width="62" height="8" rx="2" fill="var(--accent)"/>
+              <rect x="74" y="70" width="80" height="4" rx="2" fill="#e2e8f0"/>
+              <rect x="74" y="80" width="72" height="4" rx="2" fill="#e2e8f0"/>
+              <rect x="74" y="90" width="82" height="4" rx="2" fill="#e2e8f0"/>
+              <rect x="74" y="100" width="66" height="4" rx="2" fill="#e2e8f0"/>
+              <rect x="74" y="110" width="78" height="4" rx="2" fill="#e2e8f0"/>
+              <text x="114" y="166" font-size="9" text-anchor="middle" fill="#94a3b8">PROJECT.md</text>
+              <circle cx="252" cy="92" r="40" fill="var(--accent)" opacity="0.06"/>
+              <circle cx="252" cy="92" r="40" fill="none" stroke="var(--accent)" stroke-width="2" opacity="0.4"/>
+              <circle cx="252" cy="92" r="26" fill="none" stroke="var(--accent)" stroke-width="2" opacity="0.6"/>
+              <circle cx="252" cy="92" r="12" fill="var(--accent)"/>
+              <text x="252" y="150" font-size="10" text-anchor="middle" font-weight="700" fill="var(--accent)">goals</text>
+            </svg>
+          </div>
+          <figcaption class="fig-cap">The study framing — <b>domain, design, goals</b></figcaption>
+        </figure>
+        <div class="metabar">
+          <div class="mb-row"><span class="meta-k">Output</span><span class="file">state/PROJECT.md</span></div>
+          <p class="mb-note">Understanding precedes analysis — <strong>no data touched yet</strong>.</p>
+        </div>
+      </aside>
+    </section>
+
+    <footer class="slide-foot">
+      <code class="cmd">/findings-workflow:stage0-science</code>
+      <span class="next">Next → <b>Stage 1 · Understand the metadata</b></span>
+    </footer>
+  </main>
+</body>
+</html>

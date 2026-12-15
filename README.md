@@ -207,6 +207,7 @@ Use these docs as the source of truth instead of spreading the same guidance acr
 - `docs/three-machine-deployment.md` for the acquisition agent/server/processor topology.
 - `docs/live-stack-smoke-runbook.md` for end-to-end verification.
 - `docs/app-review-guide.md` for the React `/app/*` surface.
+- `docs/findings-plugins.md` for the vendored Claude Code and Codex Findings Workflow plugins and their local installation guides.
 
 ## Processing Agent
 
