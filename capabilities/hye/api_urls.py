@@ -2,7 +2,6 @@ from django.urls import path
 
 from .views import HyeGraphImageView, HyeGraphListView, HyePipelineView
 
-
 app_name = "hye"
 
 urlpatterns = [

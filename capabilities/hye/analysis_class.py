@@ -1,16 +1,19 @@
 # ============================================
 # REFACTORED analysis_class.py
 # ============================================
-import pandas as pd
-import numpy as np
-import re
-import os
 import glob
+import os
+import re
+
+import numpy as np
+import pandas as pd
+
 try:
     import chardet
 except ImportError:  # UTF-8 TSVs do not need the optional detector.
     chardet = None
 from collections import deque  # optional, for efficient FIFO queues
+
 
 class AnalysisClass:
     """Modular analysis class with single-responsibility functions"""

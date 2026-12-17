@@ -3,8 +3,8 @@ Database creation module for HYE protein analysis system.
 Creates SQLite database with all required tables and schema.
 """
 
-import sqlite3
 import os
+import sqlite3
 
 
 class DatabaseCreator:

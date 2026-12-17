@@ -4948,7 +4948,11 @@ class QcApiMixin:
         for job in complete_jobs_queryset:
             if is_spectra_conversion_job(job) or (job.metadata or {}).get("job_kind") == "experiment_rollup":
                 continue
-            if job.pk in matrix_job_ids or _required_engine_for_job(job) in {"diann", "dia-nn"}:
+            # Prefer the dedicated HYE matrix result when DIA-NN matrix artifacts
+            # are available. Completed DIA-NN jobs without those artifacts can
+            # still use their imported ProteinQuant rows, which keeps older and
+            # demo results visible while matrix processing is unavailable.
+            if job.pk in matrix_job_ids:
                 matrix_jobs.setdefault(job.run_id, job)
             else:
                 complete_jobs.setdefault(job.run_id, job)

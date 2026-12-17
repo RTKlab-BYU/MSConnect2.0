@@ -1,17 +1,19 @@
 # visualization_class.py
-import matplotlib.pyplot as plt
-from matplotlib.ticker import FuncFormatter, MaxNLocator
-import seaborn as sns
-import pandas as pd
-import numpy as np
 import os
-import glob
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from matplotlib.ticker import FuncFormatter, MaxNLocator
+
 try:
     import chardet
 except ImportError:  # UTF-8 TSVs do not need the optional detector.
     chardet = None
 import config
 from query_class import QueryClass
+
 
 class ProteinVisualizer:
     """
@@ -190,7 +192,7 @@ class ProteinVisualizer:
             ax.scatter([x_values[i] for i in indexes], [y_values[i] for i in indexes],
                        color=colors[category], marker=markers[category], s=105,
                        edgecolors='white', linewidths=1.5, label=category, zorder=3)
-        for x, value in zip(x_values, y_values):
+        for x, value in zip(x_values, y_values, strict=True):
             ax.annotate(f'{value:,}', (x, value), xytext=(0, 12),
                         textcoords='offset points', ha='center', va='bottom',
                         fontsize=10, fontweight='bold', color='#263750')
@@ -203,7 +205,7 @@ class ProteinVisualizer:
         ax.set_xticks(x_values)
         ax.set_xticklabels(labels, rotation=0, ha='center')
         # Stagger the wider caption below A/B to keep compact triplets readable.
-        for tick_label, category in zip(ax.get_xticklabels(), categories):
+        for tick_label, category in zip(ax.get_xticklabels(), categories, strict=True):
             if category == 'Shared':
                 tick_label.set_y(-0.055)
         for pair_idx in range(len(pair_df)):
@@ -331,7 +333,7 @@ class ProteinVisualizer:
             flierprops=flier_props if not remove_outliers else None,
         )
 
-        for patch, species in zip(boxplot['boxes'], box_species):
+        for patch, species in zip(boxplot['boxes'], box_species, strict=True):
             patch.set_facecolor(self.species_colors[species])
             patch.set_alpha(0.8)
             patch.set_edgecolor(self.species_colors[species])
@@ -349,7 +351,7 @@ class ProteinVisualizer:
         else:
             ax.set_xticks(positions)
             ax.set_xticklabels(box_pair_labels, rotation=45, ha='right')
-            for center, species in zip(pair_centers, species_order):
+            for center, species in zip(pair_centers, species_order, strict=True):
                 ax.text(center, -0.18, 'E. coli' if species == 'Ecoli' else species,
                         transform=ax.get_xaxis_transform(), ha='center', va='top',
                         fontsize=11, fontweight='bold', color='#263750', clip_on=False)
@@ -415,7 +417,7 @@ class ProteinVisualizer:
                              flierprops=flier_props if not remove_outliers else None)
 
         # Color boxes by species
-        for patch, species in zip(boxplot['boxes'], labels):
+        for patch, species in zip(boxplot['boxes'], labels, strict=True):
             patch.set_facecolor(self.species_colors[species])
             patch.set_alpha(0.6)
         ax.set_xticklabels(['E. coli' if species == 'Ecoli' else species for species in labels])
@@ -560,7 +562,7 @@ class ProteinVisualizer:
             if conc_data:
                 bp = axes[0].boxplot(conc_data, positions=np.arange(len(labels)) + i*0.2,
                                      widths=0.15, patch_artist=True)
-                for patch, sp in zip(bp['boxes'], labels):
+                for patch, sp in zip(bp['boxes'], labels, strict=True):
                     patch.set_facecolor(self.species_colors[sp])
                     patch.set_alpha(0.6)
         axes[0].set_title('Ratio Distribution by Concentration', fontsize=12, fontweight='bold')
@@ -570,24 +572,27 @@ class ProteinVisualizer:
 
         # 2. Mean ratio bar plot
         mean_ratios = df.groupby(['concentration','species'])['ratio'].mean().unstack()
-        for i,sp in enumerate(['Human','Yeast','Ecoli']):
+        for i, sp in enumerate(['Human', 'Yeast', 'Ecoli']):
             if sp in mean_ratios.columns:
                 axes[1].bar(x + i*width, mean_ratios[sp].values, width,
                             label=sp, color=self.species_colors[sp], alpha=0.7)
         axes[1].set_title('Mean Ratio by Concentration', fontsize=12, fontweight='bold')
         axes[1].set_xticks(x + width)
         axes[1].set_xticklabels(concentrations)
-        axes[1].legend(); axes[1].grid(True, alpha=0.3, axis='y')
+        axes[1].legend()
+        axes[1].grid(True, alpha=0.3, axis='y')
 
         # 3. Coefficient of Variation
         cv_data = df.groupby(['concentration','species'])['ratio'].agg(
             lambda x: (x.std()/x.mean()*100) if x.mean()!=0 else 0).unstack()
-        for i,sp in enumerate(['Human','Yeast','Ecoli']):
+        for sp in ['Human', 'Yeast', 'Ecoli']:
             if sp in cv_data.columns:
                 axes[2].plot(x, cv_data[sp].values, color=self.species_colors[sp],
                              marker=self.species_markers[sp], markersize=8, linewidth=2, label=sp)
         axes[2].set_title('Coefficient of Variation by Concentration', fontsize=12, fontweight='bold')
-        axes[2].set_xticks(x); axes[2].set_xticklabels(concentrations); axes[2].grid(True, alpha=0.3)
+        axes[2].set_xticks(x)
+        axes[2].set_xticklabels(concentrations)
+        axes[2].grid(True, alpha=0.3)
 
         # 4. Number of pairs
         pair_counts = df.groupby(['concentration','species']).size().unstack()
@@ -596,8 +601,10 @@ class ProteinVisualizer:
                 axes[3].bar(x + i*width, pair_counts[sp].values, width,
                             color=self.species_colors[sp], alpha=0.7, label=sp)
         axes[3].set_title('Number of Pairs by Concentration', fontsize=12, fontweight='bold')
-        axes[3].set_xticks(x + width); axes[3].set_xticklabels(concentrations)
-        axes[3].legend(); axes[3].grid(True, alpha=0.3, axis='y')
+        axes[3].set_xticks(x + width)
+        axes[3].set_xticklabels(concentrations)
+        axes[3].legend()
+        axes[3].grid(True, alpha=0.3, axis='y')
 
         plt.suptitle('Concentration Analysis', fontsize=16, fontweight='bold')
         plt.tight_layout()

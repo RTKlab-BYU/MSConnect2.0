@@ -9,7 +9,6 @@ from pathlib import Path
 from .main import main
 from .query_class import QueryClass
 
-
 ORGANISMS = {
     "Human": "Homo sapiens",
     "Yeast": "Saccharomyces cerevisiae",

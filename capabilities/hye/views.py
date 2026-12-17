@@ -14,7 +14,6 @@ from core.permissions import is_admin, user_role
 from . import config
 from .main import main
 
-
 HYE_GRAPHS = (
     ("boxplot_all_pairs.png", "Protein ratios by HYE pair"),
     ("boxplot_by_species.png", "Protein ratios by species"),

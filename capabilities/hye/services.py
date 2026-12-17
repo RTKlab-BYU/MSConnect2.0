@@ -6,7 +6,6 @@ import os
 import sqlite3
 from pathlib import Path
 
-
 IDEAL_RATIOS = {"Human": 1.0, "Yeast": 2.0, "Ecoli": 0.25}
 
 

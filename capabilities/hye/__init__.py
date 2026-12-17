@@ -9,7 +9,6 @@ the Django view imports ``capabilities.hye.main``.
 import sys
 from pathlib import Path
 
-
 _pipeline_dir = str(Path(__file__).resolve().parent)
 if _pipeline_dir not in sys.path:
     sys.path.insert(0, _pipeline_dir)

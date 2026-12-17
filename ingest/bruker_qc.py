@@ -6,7 +6,6 @@ import sqlite3
 import struct
 from pathlib import Path
 
-
 TRACE_LABELS = {"BPC,±All": "BPC", "TIC,+MS": "TIC", "TIC,+AllMS/MS": "MS/MS TIC"}
 MAX_TRACE_POINTS = 800
 

@@ -1,9 +1,14 @@
-import os, sys, argparse, config
+import argparse
+import os
+import sys
+
+import config
+
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from query_class import QueryClass
 
+
 def main():
-    BASE_DIR = config.BASE_DIR
     DB_PATH = config.DB_PATH
 
     parser = argparse.ArgumentParser(description="Query analysis results from the database.")

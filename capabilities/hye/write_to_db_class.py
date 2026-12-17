@@ -2,12 +2,14 @@
 Database writing class for HYE protein analysis system.
 Handles all write operations to the SQLite database.
 """
-import sqlite3
 import json
 import math
 import re
-import pandas as pd
+import sqlite3
+
 import numpy as np
+import pandas as pd
+
 
 class WriteToDBClass:
     """Handles all database write operations for protein analysis data"""
